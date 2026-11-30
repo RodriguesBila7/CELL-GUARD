@@ -14,6 +14,7 @@ import { RedisService } from './redis.service';
       useFactory: (configService: ConfigService) => ({
         ...buildDataSourceOptions({
           NODE_ENV: configService.get<string>('NODE_ENV', 'development'),
+          DATABASE_URL: configService.get<string>('DATABASE_URL', ''),
           DB_HOST: configService.get<string>('DB_HOST', 'localhost'),
           DB_PORT: String(configService.get<number>('DB_PORT', 5432)),
           DB_USER: configService.get<string>('DB_USER', 'mobiguard'),

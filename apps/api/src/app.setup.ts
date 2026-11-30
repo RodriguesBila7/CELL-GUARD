@@ -24,7 +24,10 @@ export function configureApp(app: INestApplication): {
 
   app.setGlobalPrefix(apiPrefix);
   app.enableCors({
-    origin: corsOrigin.split(',').map((origin) => origin.trim()),
+    origin: corsOrigin
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/$/, ''))
+      .filter((origin) => origin.length > 0),
     credentials: true,
   });
 

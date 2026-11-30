@@ -17,17 +17,29 @@ export class RedisService implements OnModuleDestroy {
     configService: ConfigService,
     private readonly logger: StructuredLoggerService,
   ) {
+    const redisUrl = configService.get<string>('REDIS_URL')?.trim();
     const password = configService.get<string>('REDIS_PASSWORD');
-    this.client = new Redis({
-      host: configService.get<string>('REDIS_HOST', 'localhost'),
-      port: configService.get<number>('REDIS_PORT', 6379),
-      ...(password ? { password } : {}),
+    const sharedOptions = {
       lazyConnect: configService.get<boolean>('REDIS_LAZY_CONNECT', true),
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
       connectTimeout: 1500,
       retryStrategy: () => null,
-    });
+    };
+
+    this.client = redisUrl
+      ? new Redis(redisUrl, {
+          ...sharedOptions,
+          ...(redisUrl.startsWith('rediss://')
+            ? { tls: { rejectUnauthorized: false } }
+            : {}),
+        })
+      : new Redis({
+          host: configService.get<string>('REDIS_HOST', 'localhost'),
+          port: configService.get<number>('REDIS_PORT', 6379),
+          ...(password ? { password } : {}),
+          ...sharedOptions,
+        });
 
     this.client.on('error', (err: Error) => {
       this.logger.warn('Redis client error', 'RedisService', {

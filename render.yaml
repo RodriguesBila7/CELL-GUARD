@@ -1,0 +1,56 @@
+version: "1"
+
+databases:
+  - name: mobiguard-postgres
+    databaseName: mobiguard
+    user: mobiguard
+    plan: free
+
+services:
+  - type: keyvalue
+    name: mobiguard-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: mobiguard-api
+    runtime: node
+    plan: free
+    buildCommand: pnpm install --prod=false --frozen-lockfile && pnpm --filter @mobiguard/api... build
+    preDeployCommand: pnpm --dir apps/api migration:run:prod
+    startCommand: pnpm --dir apps/api start:prod
+    healthCheckPath: /api/v1/health/live
+    buildFilter:
+      paths:
+        - apps/api/**
+        - packages/**
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - render.yaml
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: API_PREFIX
+        value: api/v1
+      - key: LOG_LEVEL
+        value: info
+      - key: CORS_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: mobiguard-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: mobiguard-redis
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: DEVICE_IDENTIFIER_ENCRYPTION_KEY
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true

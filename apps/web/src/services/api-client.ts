@@ -127,10 +127,12 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let parsedJson = false;
     try {
       const errBody = (await response.json()) as {
         message?: string | string[];
       };
+      parsedJson = true;
       if (Array.isArray(errBody.message)) {
         message = errBody.message.join('; ');
       } else if (typeof errBody.message === 'string') {
@@ -138,6 +140,17 @@ export async function apiRequest<T>(
       }
     } catch {
       // keep fallback message
+    }
+    if (
+      !parsedJson &&
+      response.status === 404 &&
+      !(import.meta.env.VITE_API_URL as string | undefined)?.trim() &&
+      typeof window !== 'undefined' &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1'
+    ) {
+      message =
+        'API MobiGuard não configurada neste ambiente (defina VITE_API_URL na Vercel a apontar para a API publicada).';
     }
     throw new ApiError(response.status, message);
   }

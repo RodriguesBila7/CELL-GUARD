@@ -16,18 +16,33 @@ for (const candidate of [
 export function buildDataSourceOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): DataSourceOptions {
+  const databaseUrl = env.DATABASE_URL?.trim();
+  const isCompiled = __filename.endsWith('.js');
+  const ext = isCompiled ? '.js' : '.ts';
+  const useSsl =
+    env.DB_SSL === 'true' ||
+    Boolean(
+      databaseUrl &&
+        !databaseUrl.includes('localhost') &&
+        !databaseUrl.includes('127.0.0.1'),
+    );
+
   return {
     type: 'postgres',
-    host: env.DB_HOST ?? 'localhost',
-    port: Number(env.DB_PORT ?? 5432),
-    username: env.DB_USER ?? 'mobiguard',
-    password: env.DB_PASSWORD ?? '',
-    database: env.DB_NAME ?? 'mobiguard',
-    ssl: env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    ...(databaseUrl
+      ? { url: databaseUrl }
+      : {
+          host: env.DB_HOST ?? 'localhost',
+          port: Number(env.DB_PORT ?? 5432),
+          username: env.DB_USER ?? 'mobiguard',
+          password: env.DB_PASSWORD ?? '',
+          database: env.DB_NAME ?? 'mobiguard',
+        }),
+    ssl: useSsl ? { rejectUnauthorized: false } : false,
     synchronize: false,
     logging: env.NODE_ENV === 'development',
-    entities: [`${__dirname}/../modules/**/*.entity{.ts,.js}`],
-    migrations: [`${__dirname}/migrations/*{.ts,.js}`],
+    entities: [`${__dirname}/../modules/**/*.entity${ext}`],
+    migrations: [`${__dirname}/migrations/*${ext}`],
   };
 }
 

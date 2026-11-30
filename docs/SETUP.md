@@ -60,3 +60,14 @@ pnpm dev
 pnpm dev:web
 pnpm build:web
 ```
+
+## 6. Publicação na Nuvem (Vercel + Render)
+
+1. **Frontend na Vercel:** importe o repositório GitHub (configurado automaticamente por [vercel.json](../vercel.json)).
+2. **Backend + PostgreSQL + Redis no Render:** importe o mesmo repositório como **Blueprint** na Render utilizando [render.yaml](../render.yaml).
+   - No setup do Render, defina `CORS_ORIGIN` com o URL da sua aplicação na Vercel (ex.: `https://cell-guard.vercel.app`).
+   - Em `NODE_ENV=staging`, o OTP de verificação continua visível nos logs do Render para testes iniciais; antes de ir para `production`, integre um fornecedor SMS real.
+3. **Ligar Vercel → Render:** na Vercel (*Settings → Environment Variables*), defina:
+   - `VITE_API_URL=https://URL-DO-RENDER.onrender.com/api/v1`
+   - `VITE_WS_URL=https://URL-DO-RENDER.onrender.com`
+   E faça **Redeploy** do projeto na Vercel.
