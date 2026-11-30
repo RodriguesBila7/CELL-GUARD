@@ -1,0 +1,13 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": ".",
+  "testEnvironment": "node",
+  "testRegex": ".e2e-spec.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^@mobiguard/shared-types$": "<rootDir>/../../../packages/shared-types/src/index.ts",
+    "^@mobiguard/api-contracts$": "<rootDir>/../../../packages/api-contracts/src/index.ts"
+  }
+}

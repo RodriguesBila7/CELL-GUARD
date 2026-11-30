@@ -1,0 +1,406 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  ConnectionType,
+  DeviceBusinessStatus,
+  DeviceConnectivityStatus,
+  TrackingProfile,
+} from '@mobiguard/shared-types';
+import { AuditService } from '../audit/audit.service';
+import { AuthenticatedUser } from '../auth/interfaces/authenticated-user.interface';
+import { DeviceIdentityService } from '../device-identity/device-identity.service';
+import { DevicesRepository } from '../devices/devices.repository';
+import { DeviceEntity } from '../devices/entities/device.entity';
+import { DeviceAccessPolicy } from '../devices/policies/device-access.policy';
+import { LocationHistoryQueryDto } from './dto/location-query.dto';
+import {
+  LatestLocationResponseDto,
+  LocationPointDto,
+  LocationStatusResponseDto,
+  PaginatedLocationHistoryDto,
+} from './dto/location-response.dto';
+import {
+  SubmitLocationDto,
+  UpdateLocationStatusDto,
+} from './dto/submit-location.dto';
+import { AuthenticatedDevice } from './guards/device-auth.guard';
+import { LocationsGateway } from './locations.gateway';
+import { LocationsRepository } from './locations.repository';
+
+const MAX_FUTURE_SKEW_MS = 300_000;
+
+@Injectable()
+export class LocationsService {
+  private readonly minIntervalSeconds: number;
+  private readonly staleAfterSeconds: number;
+
+  constructor(
+    private readonly locationsRepository: LocationsRepository,
+    private readonly devicesRepository: DevicesRepository,
+    private readonly deviceAccessPolicy: DeviceAccessPolicy,
+    private readonly deviceIdentityService: DeviceIdentityService,
+    private readonly locationsGateway: LocationsGateway,
+    private readonly auditService: AuditService,
+    configService: ConfigService,
+  ) {
+    this.minIntervalSeconds = configService.get<number>(
+      'LOCATION_MIN_INTERVAL_SECONDS',
+      5,
+    );
+    this.staleAfterSeconds = configService.get<number>(
+      'LOCATION_STALE_AFTER_SECONDS',
+      900,
+    );
+  }
+
+  async submitLocation(
+    authDevice: AuthenticatedDevice,
+    dto: SubmitLocationDto,
+  ): Promise<LocationPointDto> {
+    const recordedAt = this.parseAndValidateTimestamp(dto.recordedAt);
+    const device = await this.requireAuthorizedTelemetryDevice(authDevice);
+
+    if (!device.trackingConsent) {
+      throw new ForbiddenException(
+        'Tracking consent is required before submitting device coordinates',
+      );
+    }
+
+    if (dto.clientEventId) {
+      const existing = await this.locationsRepository.findByClientEventId(
+        device.id,
+        dto.clientEventId,
+      );
+      if (existing) {
+        return LocationPointDto.fromEntity(existing, this.staleAfterSeconds);
+      }
+    }
+
+    const isRecoveryMode =
+      device.businessStatus === DeviceBusinessStatus.STOLEN ||
+      device.businessStatus === DeviceBusinessStatus.RECOVERY_IN_PROGRESS;
+
+    if (!isRecoveryMode && this.minIntervalSeconds > 0) {
+      const latest = await this.locationsRepository.findLatestByDeviceId(
+        device.id,
+      );
+      if (latest) {
+        const elapsedSeconds =
+          (Date.now() - latest.receivedAt.getTime()) / 1000;
+        if (elapsedSeconds < this.minIntervalSeconds) {
+          throw new HttpException(
+            `Location updates limited to once every ${this.minIntervalSeconds}s`,
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+      }
+    }
+
+    const now = new Date();
+    const wasOffline =
+      device.connectivityStatus !== DeviceConnectivityStatus.ONLINE;
+
+    const saved = await this.locationsRepository.createLocation({
+      deviceId: device.id,
+      clientEventId: dto.clientEventId ?? null,
+      latitude: dto.latitude,
+      longitude: dto.longitude,
+      accuracyMeters: dto.accuracyMeters,
+      altitudeMeters: dto.altitudeMeters ?? null,
+      speedMps: dto.speedMps ?? null,
+      headingDegrees: dto.headingDegrees ?? null,
+      batteryLevel: dto.batteryLevel ?? null,
+      connectionType: dto.connectionType,
+      provider: dto.provider,
+      recordedAt,
+    });
+
+    await Promise.all([
+      this.devicesRepository.updateDevice(device.id, {
+        connectivityStatus: DeviceConnectivityStatus.ONLINE,
+        lastSeenAt: now,
+      }),
+      this.locationsRepository.upsertPermissionStatus({
+        deviceId: device.id,
+        consentGranted: true,
+        foregroundPermissionGranted: dto.foregroundPermissionGranted ?? true,
+        backgroundPermissionGranted: dto.backgroundPermissionGranted ?? true,
+        gpsEnabled: true,
+        connectionType: dto.connectionType,
+        lastStatusAt: now,
+      }),
+    ]);
+
+    const pointDto = LocationPointDto.fromEntity(saved, this.staleAfterSeconds);
+
+    if (wasOffline) {
+      this.locationsGateway.emitDeviceOnline(device.ownerUserId, {
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        lastSeenAt: now,
+      });
+    }
+    this.locationsGateway.emitLocationUpdated(device.ownerUserId, pointDto);
+
+    return pointDto;
+  }
+
+  async updateLocationStatus(
+    authDevice: AuthenticatedDevice,
+    dto: UpdateLocationStatusDto,
+  ): Promise<LocationStatusResponseDto> {
+    const statusAt = dto.recordedAt
+      ? this.parseAndValidateTimestamp(dto.recordedAt)
+      : new Date();
+    const device = await this.requireAuthorizedTelemetryDevice(authDevice);
+    const previous =
+      await this.locationsRepository.findPermissionStatusByDeviceId(device.id);
+
+    const now = new Date();
+    const wasOffline =
+      device.connectivityStatus !== DeviceConnectivityStatus.ONLINE;
+
+    const [, updatedPermission, latestLocation] = await Promise.all([
+      this.devicesRepository.updateDevice(device.id, {
+        connectivityStatus: DeviceConnectivityStatus.ONLINE,
+        lastSeenAt: now,
+      }),
+      this.locationsRepository.upsertPermissionStatus({
+        deviceId: device.id,
+        consentGranted: device.trackingConsent,
+        foregroundPermissionGranted: dto.foregroundPermissionGranted,
+        backgroundPermissionGranted: dto.backgroundPermissionGranted,
+        gpsEnabled: dto.gpsEnabled,
+        connectionType: dto.connectionType ?? null,
+        trackingProfile: dto.trackingProfile,
+        lastStatusAt: statusAt,
+      }),
+      this.locationsRepository.findLatestByDeviceId(device.id),
+    ]);
+
+    const permissionsChanged =
+      !previous ||
+      previous.foregroundPermissionGranted !==
+        dto.foregroundPermissionGranted ||
+      previous.backgroundPermissionGranted !==
+        dto.backgroundPermissionGranted ||
+      previous.gpsEnabled !== dto.gpsEnabled;
+
+    if (permissionsChanged) {
+      await this.devicesRepository.recordEvent({
+        deviceId: device.id,
+        eventType: 'DEVICE_LOCATION_PERMISSION_CHANGED',
+        actorUserId: device.ownerUserId,
+        payload: {
+          foregroundPermissionGranted: dto.foregroundPermissionGranted,
+          backgroundPermissionGranted: dto.backgroundPermissionGranted,
+          gpsEnabled: dto.gpsEnabled,
+        },
+      });
+      this.locationsGateway.emitPermissionChanged(device.ownerUserId, {
+        deviceId: device.id,
+        foregroundPermissionGranted: dto.foregroundPermissionGranted,
+        backgroundPermissionGranted: dto.backgroundPermissionGranted,
+        gpsEnabled: dto.gpsEnabled,
+        recordedAt: statusAt,
+      });
+    }
+
+    if (wasOffline) {
+      this.locationsGateway.emitDeviceOnline(device.ownerUserId, {
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        lastSeenAt: now,
+      });
+    }
+
+    device.connectivityStatus = DeviceConnectivityStatus.ONLINE;
+    device.lastSeenAt = now;
+
+    return this.buildLocationStatusDto(
+      device,
+      updatedPermission,
+      latestLocation?.recordedAt ?? null,
+    );
+  }
+
+  async getLatestLocation(
+    actor: AuthenticatedUser,
+    deviceId: string,
+  ): Promise<LatestLocationResponseDto> {
+    const device = await this.requireReadableDevice(actor, deviceId);
+    const latest = await this.locationsRepository.findLatestByDeviceId(
+      device.id,
+    );
+
+    return {
+      deviceId: device.id,
+      deviceCode: device.deviceCode,
+      businessStatus: device.businessStatus,
+      connectivityStatus: device.connectivityStatus,
+      trackingConsent: device.trackingConsent,
+      hasLocation: latest !== null,
+      location: latest
+        ? LocationPointDto.fromEntity(latest, this.staleAfterSeconds)
+        : null,
+    };
+  }
+
+  async getLocationHistory(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    query: LocationHistoryQueryDto,
+  ): Promise<PaginatedLocationHistoryDto> {
+    const device = await this.requireReadableDevice(actor, deviceId);
+
+    const from = query.from ? new Date(query.from) : undefined;
+    const to = query.to ? new Date(query.to) : undefined;
+    if (from && to && from.getTime() > to.getTime()) {
+      throw new BadRequestException('"from" must be earlier than or equal to "to"');
+    }
+
+    const { items, total } = await this.locationsRepository.findHistory({
+      deviceId: device.id,
+      from,
+      to,
+      page: query.page,
+      limit: query.limit,
+    });
+
+    await this.auditService.record({
+      actorUserId: actor.sub,
+      action: 'DEVICE_LOCATION_HISTORY_ACCESSED',
+      resourceType: 'device',
+      resourceId: device.id,
+      metadata: { page: query.page, limit: query.limit, total },
+    });
+
+    return {
+      items: items.map((point) =>
+        LocationPointDto.fromEntity(point, this.staleAfterSeconds),
+      ),
+      total,
+      page: query.page,
+      limit: query.limit,
+    };
+  }
+
+  async getLocationStatus(
+    actor: AuthenticatedUser,
+    deviceId: string,
+  ): Promise<LocationStatusResponseDto> {
+    const device = await this.requireReadableDevice(actor, deviceId);
+    const [permission, latest] = await Promise.all([
+      this.locationsRepository.findPermissionStatusByDeviceId(device.id),
+      this.locationsRepository.findLatestByDeviceId(device.id),
+    ]);
+
+    return this.buildLocationStatusDto(
+      device,
+      permission,
+      latest?.recordedAt ?? null,
+    );
+  }
+
+  private async requireReadableDevice(
+    actor: AuthenticatedUser,
+    deviceId: string,
+  ): Promise<DeviceEntity> {
+    const device = await this.devicesRepository.findById(deviceId);
+    if (!device) {
+      throw new NotFoundException('Device not found');
+    }
+    this.deviceAccessPolicy.assertCanRead(actor, device);
+    return device;
+  }
+
+  private async requireAuthorizedTelemetryDevice(
+    authDevice: AuthenticatedDevice,
+  ): Promise<DeviceEntity> {
+    const device = await this.devicesRepository.findById(authDevice.deviceId);
+    if (!device) {
+      throw new UnauthorizedException('Device not recognized');
+    }
+    if (
+      device.businessStatus === DeviceBusinessStatus.UNLINKED ||
+      device.businessStatus === DeviceBusinessStatus.SUSPENDED
+    ) {
+      throw new ForbiddenException('Device is not permitted to report telemetry');
+    }
+
+    const keyActive = await this.deviceIdentityService.isKeyVersionActive(
+      device.id,
+      authDevice.keyVersion,
+    );
+    if (!keyActive) {
+      throw new UnauthorizedException(
+        'Device credential key version is no longer active',
+      );
+    }
+
+    return device;
+  }
+
+  private parseAndValidateTimestamp(rawIso: string): Date {
+    const parsed = new Date(rawIso);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException('Invalid recordedAt timestamp');
+    }
+    if (parsed.getTime() - Date.now() > MAX_FUTURE_SKEW_MS) {
+      throw new BadRequestException(
+        'recordedAt cannot be significantly in the future',
+      );
+    }
+    return parsed;
+  }
+
+  private buildLocationStatusDto(
+    device: DeviceEntity,
+    permission: {
+      foregroundPermissionGranted: boolean;
+      backgroundPermissionGranted: boolean;
+      gpsEnabled: boolean;
+      connectionType: ConnectionType | null;
+      trackingProfile: TrackingProfile;
+      lastStatusAt: Date;
+    } | null,
+    lastLocationRecordedAt: Date | null,
+  ): LocationStatusResponseDto {
+    const lastLocationAgeSeconds = lastLocationRecordedAt
+      ? Math.max(
+          0,
+          Math.floor((Date.now() - lastLocationRecordedAt.getTime()) / 1000),
+        )
+      : null;
+
+    return {
+      deviceId: device.id,
+      deviceCode: device.deviceCode,
+      businessStatus: device.businessStatus,
+      connectivityStatus: device.connectivityStatus,
+      trackingConsent: device.trackingConsent,
+      foregroundPermissionGranted:
+        permission?.foregroundPermissionGranted ?? false,
+      backgroundPermissionGranted:
+        permission?.backgroundPermissionGranted ?? false,
+      gpsEnabled: permission?.gpsEnabled ?? false,
+      connectionType: permission?.connectionType ?? null,
+      trackingProfile: permission?.trackingProfile ?? TrackingProfile.NORMAL,
+      lastSeenAt: device.lastSeenAt,
+      lastStatusAt: permission?.lastStatusAt ?? null,
+      lastLocationRecordedAt,
+      lastLocationAgeSeconds,
+      isLocationStale:
+        lastLocationAgeSeconds === null ||
+        lastLocationAgeSeconds > this.staleAfterSeconds,
+    };
+  }
+}

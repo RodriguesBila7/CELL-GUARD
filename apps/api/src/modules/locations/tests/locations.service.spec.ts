@@ -1,0 +1,232 @@
+import {
+  ForbiddenException,
+  HttpException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  ConnectionType,
+  DeviceBusinessStatus,
+  DeviceConnectivityStatus,
+  TrackingProfile,
+  UserRole,
+  UserStatus,
+} from '@mobiguard/shared-types';
+import { AuditService } from '../../audit/audit.service';
+import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
+import { DeviceIdentityService } from '../../device-identity/device-identity.service';
+import { DevicesRepository } from '../../devices/devices.repository';
+import { DeviceEntity } from '../../devices/entities/device.entity';
+import { DeviceAccessPolicy } from '../../devices/policies/device-access.policy';
+import { DeviceLocationEntity } from '../entities/device-location.entity';
+import { LocationPermissionEntity } from '../entities/location-permission.entity';
+import { LocationsGateway } from '../locations.gateway';
+import { LocationsRepository } from '../locations.repository';
+import { LocationsService } from '../locations.service';
+
+describe('LocationsService', () => {
+  let locationsRepository: jest.Mocked<LocationsRepository>;
+  let devicesRepository: jest.Mocked<DevicesRepository>;
+  let deviceIdentityService: jest.Mocked<DeviceIdentityService>;
+  let locationsGateway: jest.Mocked<LocationsGateway>;
+  let auditService: jest.Mocked<AuditService>;
+  let locationsService: LocationsService;
+
+  const owner: AuthenticatedUser = {
+    sub: 'owner-1',
+    phoneNumber: '+258841234567',
+    role: UserRole.OWNER,
+    status: UserStatus.ACTIVE,
+  };
+
+  const authDevice = {
+    deviceId: 'device-1',
+    deviceCode: 'MG-AABBCCDD',
+    ownerUserId: 'owner-1',
+    keyVersion: 1,
+  };
+
+  const activeDevice = {
+    id: 'device-1',
+    deviceCode: 'MG-AABBCCDD',
+    ownerUserId: 'owner-1',
+    businessStatus: DeviceBusinessStatus.ACTIVE,
+    connectivityStatus: DeviceConnectivityStatus.OFFLINE,
+    trackingConsent: true,
+    lastSeenAt: null,
+  } as DeviceEntity;
+
+  beforeEach(() => {
+    locationsRepository = {
+      findByClientEventId: jest.fn().mockResolvedValue(null),
+      createLocation: jest.fn(),
+      findLatestByDeviceId: jest.fn().mockResolvedValue(null),
+      findHistory: jest.fn(),
+      findPermissionStatusByDeviceId: jest.fn().mockResolvedValue(null),
+      upsertPermissionStatus: jest.fn().mockResolvedValue({
+        deviceId: 'device-1',
+        consentGranted: true,
+        foregroundPermissionGranted: true,
+        backgroundPermissionGranted: false,
+        gpsEnabled: false,
+        connectionType: ConnectionType.WIFI,
+        trackingProfile: TrackingProfile.NORMAL,
+        lastStatusAt: new Date(),
+      } as LocationPermissionEntity),
+    } as unknown as jest.Mocked<LocationsRepository>;
+
+    devicesRepository = {
+      findById: jest.fn().mockResolvedValue({ ...activeDevice }),
+      updateDevice: jest.fn().mockResolvedValue({ ...activeDevice }),
+      recordEvent: jest.fn().mockResolvedValue({}),
+    } as unknown as jest.Mocked<DevicesRepository>;
+
+    deviceIdentityService = {
+      isKeyVersionActive: jest.fn().mockResolvedValue(true),
+    } as unknown as jest.Mocked<DeviceIdentityService>;
+
+    locationsGateway = {
+      emitDeviceOnline: jest.fn(),
+      emitLocationUpdated: jest.fn(),
+      emitPermissionChanged: jest.fn(),
+    } as unknown as jest.Mocked<LocationsGateway>;
+
+    auditService = {
+      record: jest.fn().mockResolvedValue(undefined),
+    } as unknown as jest.Mocked<AuditService>;
+
+    const configService = {
+      get: jest.fn((key: string, fallback: unknown) => {
+        if (key === 'LOCATION_MIN_INTERVAL_SECONDS') return 5;
+        if (key === 'LOCATION_STALE_AFTER_SECONDS') return 900;
+        return fallback;
+      }),
+    } as unknown as ConfigService;
+
+    locationsService = new LocationsService(
+      locationsRepository,
+      devicesRepository,
+      new DeviceAccessPolicy(),
+      deviceIdentityService,
+      locationsGateway,
+      auditService,
+      configService,
+    );
+  });
+
+  it('persists authorized location and emits online + location events', async () => {
+    const now = new Date();
+    locationsRepository.createLocation.mockResolvedValue({
+      id: 'loc-1',
+      deviceId: 'device-1',
+      clientEventId: 'evt-1',
+      latitude: -25.9692,
+      longitude: 32.5732,
+      accuracyMeters: 10,
+      altitudeMeters: null,
+      speedMps: null,
+      headingDegrees: null,
+      batteryLevel: 90,
+      connectionType: ConnectionType.MOBILE_DATA,
+      provider: 'fused',
+      recordedAt: now,
+      receivedAt: now,
+    } as DeviceLocationEntity);
+
+    const point = await locationsService.submitLocation(authDevice, {
+      latitude: -25.9692,
+      longitude: 32.5732,
+      accuracyMeters: 10,
+      batteryLevel: 90,
+      connectionType: ConnectionType.MOBILE_DATA,
+      provider: 'fused',
+      recordedAt: now.toISOString(),
+      clientEventId: 'evt-1',
+    });
+
+    expect(point.latitude).toBe(-25.9692);
+    expect(point.isStale).toBe(false);
+    expect(locationsGateway.emitDeviceOnline).toHaveBeenCalledTimes(1);
+    expect(locationsGateway.emitLocationUpdated).toHaveBeenCalledWith(
+      'owner-1',
+      expect.objectContaining({ id: 'loc-1' }),
+    );
+  });
+
+  it('rejects location submission when trackingConsent is false', async () => {
+    devicesRepository.findById.mockResolvedValue({
+      ...activeDevice,
+      trackingConsent: false,
+    });
+
+    await expect(
+      locationsService.submitLocation(authDevice, {
+        latitude: -25.9692,
+        longitude: 32.5732,
+        accuracyMeters: 10,
+        connectionType: ConnectionType.WIFI,
+        provider: 'fused',
+        recordedAt: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects location submission when device key version was revoked/rotated', async () => {
+    deviceIdentityService.isKeyVersionActive.mockResolvedValue(false);
+
+    await expect(
+      locationsService.submitLocation(authDevice, {
+        latitude: -25.9692,
+        longitude: 32.5732,
+        accuracyMeters: 10,
+        connectionType: ConnectionType.WIFI,
+        provider: 'fused',
+        recordedAt: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('enforces minimum submission interval outside recovery mode', async () => {
+    locationsRepository.findLatestByDeviceId.mockResolvedValue({
+      id: 'loc-prev',
+      deviceId: 'device-1',
+      recordedAt: new Date(),
+      receivedAt: new Date(),
+    } as DeviceLocationEntity);
+
+    await expect(
+      locationsService.submitLocation(authDevice, {
+        latitude: -25.9692,
+        longitude: 32.5732,
+        accuracyMeters: 10,
+        connectionType: ConnectionType.WIFI,
+        provider: 'fused',
+        recordedAt: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(HttpException);
+  });
+
+  it('returns hasLocation=false without inventing coordinates when none exist', async () => {
+    const latest = await locationsService.getLatestLocation(owner, 'device-1');
+    expect(latest.hasLocation).toBe(false);
+    expect(latest.location).toBeNull();
+  });
+
+  it('updates GPS/permission outage status without inventing coordinates', async () => {
+    const status = await locationsService.updateLocationStatus(authDevice, {
+      foregroundPermissionGranted: true,
+      backgroundPermissionGranted: false,
+      gpsEnabled: false,
+      connectionType: ConnectionType.WIFI,
+    });
+
+    expect(status.gpsEnabled).toBe(false);
+    expect(status.lastLocationRecordedAt).toBeNull();
+    expect(devicesRepository.recordEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'DEVICE_LOCATION_PERMISSION_CHANGED',
+      }),
+    );
+    expect(locationsGateway.emitPermissionChanged).toHaveBeenCalledTimes(1);
+  });
+});

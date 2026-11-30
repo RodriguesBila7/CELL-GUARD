@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: mobiguard-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-mobiguard}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in infrastructure/.env}
+      POSTGRES_DB: ${DB_NAME:-mobiguard}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - mobiguard_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-mobiguard} -d ${DB_NAME:-mobiguard}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: mobiguard-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - mobiguard_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mobiguard_postgres_data:
+  mobiguard_redis_data:

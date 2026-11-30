@@ -1,0 +1,8 @@
+packages:
+  - "apps/api"
+  - "apps/web"
+  - "packages/*"
+
+allowBuilds:
+  '@scarf/scarf': false
+  esbuild: true

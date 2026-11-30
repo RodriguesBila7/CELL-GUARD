@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MobiGuard</string>
+    <string name="tracking_channel_name">MobiGuard Protecção Activa</string>
+    <string name="tracking_notification_title">Protecção MobiGuard Activa</string>
+    <string name="tracking_notification_body">Localização autorizada operacional conforme consentimento do proprietário.</string>
+</resources>

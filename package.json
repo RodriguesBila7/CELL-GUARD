@@ -1,0 +1,24 @@
+{
+  "name": "mobiguard",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MobiGuard Enterprise Device Protection Monorepo",
+  "scripts": {
+    "dev": "pnpm --filter @mobiguard/shared-types --filter @mobiguard/api-contracts build && pnpm --filter @mobiguard/api --filter @mobiguard/web --parallel dev",
+    "dev:api": "pnpm --dir apps/api start:dev",
+    "dev:web": "pnpm --dir apps/web dev",
+    "build:api": "pnpm --dir apps/api build",
+    "build:web": "pnpm --dir apps/web build",
+    "build": "pnpm -r build",
+    "test:api": "pnpm --dir apps/api test",
+    "test:api:e2e": "pnpm --dir apps/api test:e2e",
+    "lint:api": "pnpm --dir apps/api lint",
+    "db:up": "docker compose --env-file infrastructure/.env -f infrastructure/docker-compose.yml up -d",
+    "db:down": "docker compose -f infrastructure/docker-compose.yml down",
+    "db:ps": "docker compose -f infrastructure/docker-compose.yml ps"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
