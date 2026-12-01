@@ -19,12 +19,15 @@ export const envValidationSchema = Joi.object({
   DB_NAME: Joi.string().default('mobiguard'),
   DB_SSL: Joi.boolean().default(false),
   DATABASE_URL: Joi.string().allow('').default(''),
+  DATABASE_URL_UNPOOLED: Joi.string().allow('').default(''),
+  POSTGRES_URL: Joi.string().allow('').default(''),
   DB_LAZY_CONNECT: Joi.boolean().default(false),
 
   REDIS_HOST: Joi.string().default('localhost'),
   REDIS_PORT: Joi.number().port().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
   REDIS_URL: Joi.string().allow('').default(''),
+  KV_URL: Joi.string().allow('').default(''),
   REDIS_LAZY_CONNECT: Joi.boolean().default(true),
 
   JWT_ACCESS_SECRET: Joi.when('NODE_ENV', {
@@ -40,6 +43,7 @@ export const envValidationSchema = Joi.object({
   JWT_ACCESS_EXPIRES_IN: Joi.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('7d'),
   OTP_EXPIRES_IN_SECONDS: Joi.number().integer().min(60).max(3600).default(600),
+  OTP_DELIVERY_MODE: Joi.string().valid('sms', 'log').optional(),
   DEVICE_IDENTIFIER_ENCRYPTION_KEY: Joi.when('NODE_ENV', {
     is: Joi.valid('production', 'staging'),
     then: Joi.string().min(32).required(),

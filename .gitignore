@@ -37,3 +37,8 @@ apps/android/.cxx/
 *.aab
 *.jks
 *.keystore
+
+.vercel
+.env*
+!.env.example
+!infrastructure/.env.example

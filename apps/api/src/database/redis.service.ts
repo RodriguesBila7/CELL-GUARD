@@ -17,13 +17,17 @@ export class RedisService implements OnModuleDestroy {
     configService: ConfigService,
     private readonly logger: StructuredLoggerService,
   ) {
-    const redisUrl = configService.get<string>('REDIS_URL')?.trim();
+    const redisUrl = (
+      configService.get<string>('REDIS_URL') ||
+      configService.get<string>('KV_URL') ||
+      ''
+    ).trim();
     const password = configService.get<string>('REDIS_PASSWORD');
     const sharedOptions = {
       lazyConnect: configService.get<boolean>('REDIS_LAZY_CONNECT', true),
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
-      connectTimeout: 1500,
+      connectTimeout: redisUrl ? 5000 : 1500,
       retryStrategy: () => null,
     };
 

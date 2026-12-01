@@ -61,13 +61,19 @@ pnpm dev:web
 pnpm build:web
 ```
 
-## 6. Publicação na Nuvem (Vercel + Render)
+## 6. Publicação na Nuvem (Vercel Services ou Render)
 
-1. **Frontend na Vercel:** importe o repositório GitHub (configurado automaticamente por [vercel.json](../vercel.json)).
-2. **Backend + PostgreSQL + Redis no Render:** importe o mesmo repositório como **Blueprint** na Render utilizando [render.yaml](../render.yaml).
-   - No setup do Render, defina `CORS_ORIGIN` com o URL da sua aplicação na Vercel (ex.: `https://cell-guard.vercel.app`).
-   - Em `NODE_ENV=staging`, o OTP de verificação continua visível nos logs do Render para testes iniciais; antes de ir para `production`, integre um fornecedor SMS real.
-3. **Ligar Vercel → Render:** na Vercel (*Settings → Environment Variables*), defina:
-   - `VITE_API_URL=https://URL-DO-RENDER.onrender.com/api/v1`
-   - `VITE_WS_URL=https://URL-DO-RENDER.onrender.com`
-   E faça **Redeploy** do projeto na Vercel.
+### Opção A — Tudo na Vercel (Vercel Services [Beta] + Neon + Upstash)
+
+1. [vercel.json](../vercel.json) publica `frontend` (`apps/web`) e `backend` (`apps/api`, NestJS) no mesmo projeto Vercel (`/api/*` e `/socket.io/*` → `backend`, `/*` → `frontend`).
+2. Crie no Vercel Marketplace **Neon** (Postgres) e **Upstash for Redis**, ligando-os ao projeto (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `REDIS_URL`).
+3. Execute as migrações contra o Neon Postgres:
+   ```powershell
+   pnpm dlx vercel env pull .env.local --environment=production --yes
+   pnpm --dir apps/api migration:run:prod
+   ```
+4. Defina na Vercel `API_PREFIX=api/v1`, `VITE_API_URL=/api/v1`, `CORS_ORIGIN=https://<teu-dominio>.vercel.app`, `DB_SSL=true`, as 4 chaves secretas (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `DEVICE_IDENTIFIER_ENCRYPTION_KEY`, `PAYMENT_WEBHOOK_SECRET`) e `OTP_DELIVERY_MODE=log` apenas durante testes iniciais antes da integração de gateway SMS.
+
+### Opção B — Backend separado no Render
+
+Importe [render.yaml](../render.yaml) como **Blueprint** no Render e defina `VITE_API_URL` / `VITE_WS_URL` na Vercel apontando para o URL do Render.

@@ -1,7 +1,27 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "vite",
-  "installCommand": "pnpm install",
-  "buildCommand": "pnpm --filter @mobiguard/web... build",
-  "outputDirectory": "apps/web/dist"
+  "services": {
+    "frontend": {
+      "root": "apps/web",
+      "framework": "vite",
+      "installCommand": "pnpm install --prod=false",
+      "buildCommand": "pnpm --filter @mobiguard/web... build",
+      "outputDirectory": "dist",
+      "rewrites": [
+        { "source": "/(.*)", "destination": "/index.html" }
+      ]
+    },
+    "backend": {
+      "root": "apps/api",
+      "framework": "nestjs",
+      "entrypoint": "src/main.ts",
+      "installCommand": "pnpm install --prod=false",
+      "buildCommand": "pnpm --filter @mobiguard/api... build"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/socket.io/(.*)", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
+  ]
 }

@@ -25,16 +25,19 @@ export class LoggingOtpDispatcher implements OtpDispatcher {
 
   async sendOtp(payload: OtpDispatchPayload): Promise<void> {
     const nodeEnv = this.configService.get<string>('NODE_ENV', 'development');
+    const configuredMode = this.configService.get<string>('OTP_DELIVERY_MODE');
+    const deliveryMode =
+      configuredMode ?? (nodeEnv === 'production' ? 'sms' : 'log');
     const maskedPhone = `${payload.phoneNumber.slice(0, 5)}***${payload.phoneNumber.slice(-3)}`;
 
-    if (nodeEnv === 'production') {
+    if (deliveryMode !== 'log') {
       throw new Error(
         'Production SMS provider not configured. Integrate an SMS gateway before enabling production OTP delivery.',
       );
     }
 
-    // Only log OTP codes in non-production environments to unblock local testing without an SMS gateway.
-    this.logger.log('Dispatched verification OTP (non-production)', 'OtpDispatcher', {
+    // Only log OTP codes when OTP logging is active (non-production or explicit staging opt-in).
+    this.logger.log('Dispatched verification OTP (log mode)', 'OtpDispatcher', {
       phone: maskedPhone,
       purpose: payload.purpose,
       expiresInSeconds: payload.expiresInSeconds,

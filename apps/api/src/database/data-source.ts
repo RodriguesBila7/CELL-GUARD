@@ -15,8 +15,14 @@ for (const candidate of [
 
 export function buildDataSourceOptions(
   env: NodeJS.ProcessEnv = process.env,
+  preferUnpooled = false,
 ): DataSourceOptions {
-  const databaseUrl = env.DATABASE_URL?.trim();
+  const databaseUrl = (
+    (preferUnpooled ? env.DATABASE_URL_UNPOOLED : undefined)?.trim() ||
+    env.DATABASE_URL?.trim() ||
+    env.POSTGRES_URL?.trim() ||
+    ''
+  );
   const isCompiled = __filename.endsWith('.js');
   const ext = isCompiled ? '.js' : '.ts';
   const useSsl =
@@ -39,6 +45,7 @@ export function buildDataSourceOptions(
           database: env.DB_NAME ?? 'mobiguard',
         }),
     ssl: useSsl ? { rejectUnauthorized: false } : false,
+    extra: env.VERCEL ? { max: 5, idleTimeoutMillis: 15000 } : undefined,
     synchronize: false,
     logging: env.NODE_ENV === 'development',
     entities: [`${__dirname}/../modules/**/*.entity${ext}`],
@@ -46,4 +53,6 @@ export function buildDataSourceOptions(
   };
 }
 
-export const AppDataSource = new DataSource(buildDataSourceOptions());
+export const AppDataSource = new DataSource(
+  buildDataSourceOptions(process.env, true),
+);
