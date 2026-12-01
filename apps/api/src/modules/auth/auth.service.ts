@@ -39,7 +39,7 @@ import {
 } from './entities/phone-verification.entity';
 import { AccessTokenPayload } from './interfaces/authenticated-user.interface';
 import { AuthConfigService } from './services/auth-config.service';
-import { OTP_DISPATCHER, OtpDispatcher } from './services/otp-dispatcher.service';
+import { OTP_DISPATCHER, type OtpDispatcher } from './services/otp-dispatcher.service';
 import { PasswordHasherService } from './services/password-hasher.service';
 import { normalizePhoneNumber } from './utils/phone.util';
 

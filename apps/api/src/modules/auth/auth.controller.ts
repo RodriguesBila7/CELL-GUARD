@@ -18,7 +18,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { Request } from 'express';
+import type { Request } from 'express';
 import { extractHttpClientMeta } from '../../common/http/request-meta.util';
 import { AuthService } from './auth.service';
 import {

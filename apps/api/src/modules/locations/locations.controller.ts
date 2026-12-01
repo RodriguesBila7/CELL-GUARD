@@ -26,7 +26,7 @@ import {
   UpdateLocationStatusDto,
 } from './dto/submit-location.dto';
 import {
-  AuthenticatedDevice,
+  type AuthenticatedDevice,
   CurrentDevice,
   DeviceAuthGuard,
 } from './guards/device-auth.guard';
