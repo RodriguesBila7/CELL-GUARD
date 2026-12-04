@@ -30,7 +30,7 @@ Módulos iniciais do backend (`apps/api/src/modules/`):
 1. `auth` — Registo e autenticação por telefone (email opcional), JWT e refresh tokens.
 2. `users` — Perfis, contas e permissões RBAC.
 3. `devices` — Registo multi-plataforma (`ANDROID` / `IOS`), catálogo 4G/5G de marcas/modelos (`@mobiguard/shared-types`), estados de negócio e conectividade.
-4. `device-identity` — Identificadores protegidos e chaves criptográficas de dispositivo.
+4. `device-identity` — Identificadores originais validados (IMEI de 15 dígitos GSMA Luhn e Número de Série de fábrica por fabricante, cifrados com AES-256-GCM e blind index HMAC) e chaves criptográficas de dispositivo.
 5. `locations` — Recepção autenticada por dispositivo (`POST /api/v1/locations`), check-in GPS autenticado pelo proprietário (`POST /api/v1/devices/:id/locations/check-in`), validação, estado e histórico de coordenadas, com integração Web para Google Maps, Apple Maps, Google Find Hub / Encontrar Dispositivo e iCloud Buscar sem rastreio clandestino.
 6. `recovery` — Participações de roubo e processos de recuperação.
 7. `subscriptions` — Planos comerciais, limites e estado de subscrição.

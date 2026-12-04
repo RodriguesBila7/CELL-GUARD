@@ -6,9 +6,15 @@ import {
   findCatalogModel,
   getCatalogBrands,
   getCatalogModels,
+  getHardwareIdentifierSpec,
   getOsVersionsForSelection,
   getPlatformServiceSummary,
+  HardwareIdentifierSpec,
+  ImeiValidationResult,
   NetworkGeneration,
+  SerialValidationResult,
+  validateRealImei,
+  validateRealSerialNumber,
 } from '@mobiguard/shared-types';
 import { StatusBadge } from '../components/StatusBadge';
 import { NavSection } from '../layouts/AppLayout';
@@ -31,6 +37,89 @@ interface QuickSearchMatch {
   network: NetworkGeneration;
   year: number;
   defaultOs: string;
+}
+
+function HardwareIdentifierFields({
+  imei,
+  onImeiChange,
+  serialNumber,
+  onSerialChange,
+  spec,
+  imeiCheck,
+  serialCheck,
+}: {
+  imei: string;
+  onImeiChange: (value: string) => void;
+  serialNumber: string;
+  onSerialChange: (value: string) => void;
+  spec: HardwareIdentifierSpec;
+  imeiCheck: ImeiValidationResult;
+  serialCheck: SerialValidationResult;
+}) {
+  return (
+    <>
+      <div className="mg-field">
+        <label className="mg-label">
+          IMEI original (15 dígitos · {spec.brandLabel})
+        </label>
+        <input
+          className="mg-input"
+          inputMode="numeric"
+          maxLength={19}
+          value={imei}
+          onChange={(e) => onImeiChange(e.target.value)}
+          placeholder={spec.imeiPlaceholder}
+        />
+        <div
+          className="mg-hint"
+          style={{
+            color: imeiCheck.isEmpty
+              ? '#475569'
+              : imeiCheck.valid
+                ? '#15803d'
+                : '#b91c1c',
+          }}
+        >
+          {imeiCheck.isEmpty
+            ? spec.imeiPrefixHint
+            : imeiCheck.valid
+              ? `IMEI real válido (15/15 dígitos · TAC ${imeiCheck.tac} · Luhn OK)`
+              : imeiCheck.error}
+        </div>
+      </div>
+
+      <div className="mg-field">
+        <label className="mg-label">
+          Número de série original ({spec.brandLabel})
+        </label>
+        <input
+          className="mg-input"
+          maxLength={32}
+          value={serialNumber}
+          onChange={(e) => onSerialChange(e.target.value.toUpperCase())}
+          placeholder={spec.serialPlaceholder}
+        />
+        <div
+          className="mg-hint"
+          style={{
+            color: serialCheck.isEmpty
+              ? '#475569'
+              : serialCheck.valid
+                ? serialCheck.matchesBrandPattern
+                  ? '#15803d'
+                  : '#b45309'
+                : '#b91c1c',
+          }}
+        >
+          {serialCheck.isEmpty
+            ? spec.serialLengthLabel
+            : serialCheck.valid
+              ? serialCheck.brandNote
+              : serialCheck.error}
+        </div>
+      </div>
+    </>
+  );
 }
 
 export function DevicesPage({
@@ -70,6 +159,11 @@ export function DevicesPage({
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [locatingDeviceId, setLocatingDeviceId] = useState<string | null>(null);
+
+  const [editingDevice, setEditingDevice] = useState<DeviceRecord | null>(null);
+  const [editImei, setEditImei] = useState('');
+  const [editSerial, setEditSerial] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
 
   const availableBrands = useMemo(() => getCatalogBrands(platform), [platform]);
 
@@ -142,6 +236,35 @@ export function DevicesPage({
   const platformSummary = useMemo(
     () => getPlatformServiceSummary(platform),
     [platform],
+  );
+
+  const hardwareSpec = useMemo(
+    () => getHardwareIdentifierSpec(platform, effectiveBrand),
+    [platform, effectiveBrand],
+  );
+
+  const imeiCheck = useMemo(() => validateRealImei(imei), [imei]);
+  const serialCheck = useMemo(
+    () => validateRealSerialNumber(serialNumber, platform, effectiveBrand),
+    [serialNumber, platform, effectiveBrand],
+  );
+
+  const editSpec = useMemo(
+    () =>
+      editingDevice
+        ? getHardwareIdentifierSpec(editingDevice.platform, editingDevice.brand)
+        : null,
+    [editingDevice],
+  );
+  const editImeiCheck = useMemo(() => validateRealImei(editImei), [editImei]);
+  const editSerialCheck = useMemo(
+    () =>
+      validateRealSerialNumber(
+        editSerial,
+        editingDevice?.platform ?? DevicePlatform.ANDROID,
+        editingDevice?.brand ?? '',
+      ),
+    [editSerial, editingDevice],
   );
 
   const applyPlatformChange = (nextPlatform: DevicePlatform) => {
@@ -260,6 +383,14 @@ export function DevicesPage({
       setError('Seleccione ou introduza a marca e o modelo do equipamento.');
       return;
     }
+    if (!imeiCheck.valid) {
+      setError(imeiCheck.error ?? 'IMEI inválido.');
+      return;
+    }
+    if (!serialCheck.valid) {
+      setError(serialCheck.error ?? 'Número de série inválido.');
+      return;
+    }
 
     setBusy(true);
     try {
@@ -271,8 +402,10 @@ export function DevicesPage({
         ...(nickname.trim() ? { nickname: nickname.trim() } : {}),
         ...(effectiveOsVersion ? { osVersion: effectiveOsVersion } : {}),
         trackingConsent,
-        ...(imei.trim() ? { imei: imei.trim() } : {}),
-        ...(serialNumber.trim() ? { serialNumber: serialNumber.trim() } : {}),
+        ...(imeiCheck.normalized ? { imei: imeiCheck.normalized } : {}),
+        ...(serialCheck.normalized
+          ? { serialNumber: serialCheck.normalized }
+          : {}),
       });
       setNickname('');
       setImei('');
@@ -343,6 +476,55 @@ export function DevicesPage({
       setError(
         err instanceof Error ? err.message : 'Erro ao desassociar dispositivo.',
       );
+    }
+  };
+
+  const handleSaveIdentifiers = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingDevice) {
+      return;
+    }
+    setError(null);
+    setInfo(null);
+
+    if (!editImeiCheck.valid) {
+      setError(editImeiCheck.error ?? 'IMEI inválido.');
+      return;
+    }
+    if (!editSerialCheck.valid) {
+      setError(editSerialCheck.error ?? 'Número de série inválido.');
+      return;
+    }
+    if (!editImeiCheck.normalized && !editSerialCheck.normalized) {
+      setError(
+        'Introduza um IMEI real (15 dígitos) ou um Número de Série original para guardar.',
+      );
+      return;
+    }
+
+    setEditBusy(true);
+    try {
+      await mobiguardApi.updateDevice(editingDevice.id, {
+        ...(editImeiCheck.normalized ? { imei: editImeiCheck.normalized } : {}),
+        ...(editSerialCheck.normalized
+          ? { serialNumber: editSerialCheck.normalized }
+          : {}),
+      });
+      setInfo(
+        `Identificadores originais actualizados para ${editingDevice.deviceCode}.`,
+      );
+      setEditingDevice(null);
+      setEditImei('');
+      setEditSerial('');
+      await loadDevices();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao guardar identificadores do dispositivo.',
+      );
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -583,29 +765,15 @@ export function DevicesPage({
               />
             </div>
 
-            <div className="mg-field">
-              <label className="mg-label">IMEI (opcional — protegido)</label>
-              <input
-                className="mg-input"
-                value={imei}
-                onChange={(e) => setImei(e.target.value)}
-                placeholder={
-                  platform === DevicePlatform.IOS
-                    ? 'Opcional (iOS restringe IMEI em apps)'
-                    : 'Opcional em Android 10+ (15 dígitos)'
-                }
-              />
-            </div>
-
-            <div className="mg-field">
-              <label className="mg-label">Número de série (opcional)</label>
-              <input
-                className="mg-input"
-                value={serialNumber}
-                onChange={(e) => setSerialNumber(e.target.value)}
-                placeholder="Serial / referência de inventário"
-              />
-            </div>
+            <HardwareIdentifierFields
+              imei={imei}
+              onImeiChange={setImei}
+              serialNumber={serialNumber}
+              onSerialChange={setSerialNumber}
+              spec={hardwareSpec}
+              imeiCheck={imeiCheck}
+              serialCheck={serialCheck}
+            />
           </div>
 
           <div className="mg-alert mg-alert-info" style={{ marginTop: 4 }}>
@@ -614,8 +782,8 @@ export function DevicesPage({
             <strong>Rede {effectiveNetwork}</strong> · {effectiveOsVersion || 'SO'}
             <br />
             <span style={{ fontSize: 12 }}>
-              {platformSummary.identifierGuidance}{' '}
-              {platformSummary.permissionGuidance}
+              <strong>Como ler os dígitos originais:</strong>{' '}
+              {hardwareSpec.lookupInstructions}
             </span>
           </div>
 
@@ -687,10 +855,13 @@ export function DevicesPage({
                     </td>
                     <td>
                       {device.identifiers.length === 0
-                        ? 'Sem IMEI/Serial'
+                        ? 'Sem IMEI/Série'
                         : device.identifiers.map((id) => (
                             <div key={id.identifierType}>
-                              {id.identifierType}: <code>{id.maskedValue}</code>
+                              {id.identifierType === 'IMEI'
+                                ? 'IMEI real'
+                                : 'Série orig.'}
+                              : <code>{id.maskedValue}</code>
                             </div>
                           ))}
                     </td>
@@ -776,6 +947,21 @@ export function DevicesPage({
                         >
                           Eventos
                         </button>
+                        {device.businessStatus !==
+                          DeviceBusinessStatus.UNLINKED && (
+                          <button
+                            type="button"
+                            className="mg-btn mg-btn-secondary"
+                            onClick={() => {
+                              setEditingDevice(device);
+                              setEditImei('');
+                              setEditSerial('');
+                              setError(null);
+                            }}
+                          >
+                            IMEI / Série
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="mg-btn mg-btn-danger"
@@ -792,6 +978,50 @@ export function DevicesPage({
           </table>
         </div>
       </div>
+
+      {editingDevice && editSpec && (
+        <div className="mg-panel">
+          <div
+            className="mg-toolbar"
+            style={{ justifyContent: 'space-between', marginBottom: 8 }}
+          >
+            <h2 className="mg-panel-title" style={{ margin: 0 }}>
+              Identificadores originais — {editingDevice.brand}{' '}
+              {editingDevice.model} ({editingDevice.deviceCode})
+            </h2>
+            <button
+              type="button"
+              className="mg-btn mg-btn-secondary"
+              onClick={() => setEditingDevice(null)}
+            >
+              Fechar
+            </button>
+          </div>
+          <p className="mg-hint" style={{ marginBottom: 12 }}>
+            {editSpec.lookupInstructions}
+          </p>
+          <form onSubmit={(e) => void handleSaveIdentifiers(e)}>
+            <div className="mg-form-grid">
+              <HardwareIdentifierFields
+                imei={editImei}
+                onImeiChange={setEditImei}
+                serialNumber={editSerial}
+                onSerialChange={setEditSerial}
+                spec={editSpec}
+                imeiCheck={editImeiCheck}
+                serialCheck={editSerialCheck}
+              />
+            </div>
+            <button
+              type="submit"
+              className="mg-btn mg-btn-primary"
+              disabled={editBusy}
+            >
+              {editBusy ? 'A guardar...' : 'Guardar identificadores reais'}
+            </button>
+          </form>
+        </div>
+      )}
 
       {eventsDeviceCode && (
         <div className="mg-panel">

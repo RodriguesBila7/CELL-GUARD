@@ -15,6 +15,7 @@ import {
   DeviceIdentifierType,
   DeviceKeyAlgorithm,
   DeviceKeyStatus,
+  DevicePlatform,
   EnrollmentStatus,
   EnrollmentType,
 } from '@mobiguard/shared-types';
@@ -46,6 +47,8 @@ import {
 export interface HardwareIdentifiersInput {
   imei?: string | null;
   serialNumber?: string | null;
+  platform?: DevicePlatform;
+  brand?: string;
 }
 
 export interface DeviceClientMeta {
@@ -83,6 +86,7 @@ export class DeviceIdentityService {
 
   async prepareHardwareIdentifiers(
     input: HardwareIdentifiersInput,
+    options: { excludeDeviceId?: string } = {},
   ): Promise<ProtectedIdentifierPayload[]> {
     const protectedPayloads: ProtectedIdentifierPayload[] = [];
     const normalizedImei = this.identifierCrypto.normalizeAndValidateImei(
@@ -90,6 +94,7 @@ export class DeviceIdentityService {
     );
     const normalizedSerial = this.identifierCrypto.normalizeSerialNumber(
       input.serialNumber,
+      { platform: input.platform, brand: input.brand },
     );
 
     if (normalizedImei) {
@@ -115,7 +120,7 @@ export class DeviceIdentityService {
         await this.identityRepository.findActiveIdentifierByLookupHash(
           payload.lookupHash,
         );
-      if (existing) {
+      if (existing && existing.deviceId !== options.excludeDeviceId) {
         throw new ConflictException(
           `${payload.identifierType} is already registered to another active device`,
         );
@@ -148,6 +153,38 @@ export class DeviceIdentityService {
       saved.push(DeviceIdentifierSummaryDto.fromEntity(entity));
     }
     return saved;
+  }
+
+  async upsertDeviceIdentifiers(
+    deviceId: string,
+    payloads: ProtectedIdentifierPayload[],
+  ): Promise<string[]> {
+    if (payloads.length === 0) {
+      return [];
+    }
+
+    const currentActive =
+      await this.identityRepository.findActiveIdentifiersByDeviceId(deviceId);
+    const updatedTypes: string[] = [];
+
+    for (const payload of payloads) {
+      const existingSameType = currentActive.find(
+        (item) => item.identifierType === payload.identifierType,
+      );
+      if (existingSameType?.lookupHash === payload.lookupHash) {
+        continue;
+      }
+      if (existingSameType) {
+        await this.identityRepository.deactivateIdentifiersForDeviceByType(
+          deviceId,
+          payload.identifierType,
+        );
+      }
+      await this.identityRepository.saveIdentifier(deviceId, payload);
+      updatedTypes.push(payload.identifierType);
+    }
+
+    return updatedTypes;
   }
 
   async createInitialEnrollment(

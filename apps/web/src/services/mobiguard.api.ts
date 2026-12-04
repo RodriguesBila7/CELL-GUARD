@@ -347,6 +347,8 @@ export const mobiguardApi = {
       nickname?: string | null;
       trackingConsent?: boolean;
       protectionEnabled?: boolean;
+      imei?: string;
+      serialNumber?: string;
     },
   ) =>
     apiRequest<DeviceRecord>(`/devices/${deviceId}`, {

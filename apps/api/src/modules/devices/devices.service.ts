@@ -63,6 +63,8 @@ export class DevicesService {
       await this.deviceIdentityService.prepareHardwareIdentifiers({
         imei: dto.imei,
         serialNumber: dto.serialNumber,
+        platform: dto.platform,
+        brand: dto.brand,
       });
 
     if (dto.publicKeyPem) {
@@ -287,19 +289,44 @@ export class DevicesService {
       }
     }
 
+    const hasIdentifierUpdates =
+      dto.imei !== undefined || dto.serialNumber !== undefined;
+    let updatedIdentifierTypes: string[] = [];
+    if (hasIdentifierUpdates) {
+      const prepared =
+        await this.deviceIdentityService.prepareHardwareIdentifiers(
+          {
+            imei: dto.imei,
+            serialNumber: dto.serialNumber,
+            platform: device.platform,
+            brand: device.brand,
+          },
+          { excludeDeviceId: device.id },
+        );
+      updatedIdentifierTypes =
+        await this.deviceIdentityService.upsertDeviceIdentifiers(
+          device.id,
+          prepared,
+        );
+    }
+
     const updated =
       Object.keys(updates).length > 0
         ? await this.devicesRepository.updateDevice(device.id, updates)
         : device;
 
     const finalDevice = updated ?? device;
+    const auditedFields = [
+      ...Object.keys(updates),
+      ...updatedIdentifierTypes.map((type) => `identifier:${type}`),
+    ];
 
     await Promise.all([
       this.devicesRepository.recordEvent({
         deviceId: finalDevice.id,
         eventType: 'DEVICE_UPDATED',
         actorUserId: actor.sub,
-        payload: { updatedFields: Object.keys(updates) },
+        payload: { updatedFields: auditedFields },
       }),
       this.auditService.record({
         actorUserId: actor.sub,
@@ -308,7 +335,7 @@ export class DevicesService {
         resourceId: finalDevice.id,
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
-        metadata: { updatedFields: Object.keys(updates) },
+        metadata: { updatedFields: auditedFields },
       }),
     ]);
 

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
+  DeviceIdentifierType,
   DeviceKeyAlgorithm,
   DeviceKeyStatus,
   EnrollmentStatus,
@@ -61,6 +62,16 @@ export class DeviceIdentityRepository {
   async deactivateIdentifiersForDevice(deviceId: string): Promise<void> {
     await this.identifierRepo.update(
       { deviceId, isActive: true },
+      { isActive: false },
+    );
+  }
+
+  async deactivateIdentifiersForDeviceByType(
+    deviceId: string,
+    identifierType: DeviceIdentifierType,
+  ): Promise<void> {
+    await this.identifierRepo.update(
+      { deviceId, identifierType, isActive: true },
       { isActive: false },
     );
   }

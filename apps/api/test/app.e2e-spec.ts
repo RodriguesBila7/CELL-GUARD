@@ -9,6 +9,7 @@ import {
   ConnectionType,
   DeviceBusinessStatus,
   DeviceConnectivityStatus,
+  DeviceIdentifierType,
   DeviceKeyAlgorithm,
   DeviceKeyStatus,
   DevicePlatform,
@@ -469,6 +470,20 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     deactivateIdentifiersForDevice: async (deviceId: string) => {
       for (const item of deviceIdentifiersStore) {
         if (item.deviceId === deviceId && item.isActive) {
+          item.isActive = false;
+        }
+      }
+    },
+    deactivateIdentifiersForDeviceByType: async (
+      deviceId: string,
+      identifierType: DeviceIdentifierType,
+    ) => {
+      for (const item of deviceIdentifiersStore) {
+        if (
+          item.deviceId === deviceId &&
+          item.identifierType === identifierType &&
+          item.isActive
+        ) {
           item.isActive = false;
         }
       }
@@ -1302,7 +1317,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .expect(201);
     expect(transferRes.body.ownerUserId).not.toBe(regRes.body.ownerUserId);
 
-    // 9. Register an Apple iOS device (Owner A freed its slot after unlinking)
+    // 9. Register an Apple iOS device (Owner A freed its slot after unlinking) and bind real original serial
     const iosRes = await request(app.getHttpServer())
       .post('/api/v1/devices')
       .set('Authorization', `Bearer ${ownerAToken}`)
@@ -1316,6 +1331,41 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .expect(201);
     expect(iosRes.body.platform).toBe(DevicePlatform.IOS);
     expect(iosRes.body.networkGeneration).toBe('5G');
+
+    // Reject dummy serial number / all-zero IMEI
+    await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${iosRes.body.id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ serialNumber: '12345678' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${iosRes.body.id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ imei: '000000000000000' })
+      .expect(400);
+
+    // Bind real original Apple serial and 15-digit Luhn IMEI cleanly
+    const updatedIos = await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${iosRes.body.id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({
+        imei: '864293064821958',
+        serialNumber: 'F2LZK981P2Q4',
+      })
+      .expect(200);
+    expect(updatedIos.body.identifiers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          identifierType: 'IMEI',
+          maskedValue: '***********1958',
+        }),
+        expect.objectContaining({
+          identifierType: 'SERIAL_NUMBER',
+          maskedValue: '********P2Q4',
+        }),
+      ]),
+    );
   });
 
   it('ingests authenticated GPS coordinates, handles permission status, enforces ownership, and pushes real-time WebSocket updates', async () => {

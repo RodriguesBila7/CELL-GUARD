@@ -114,3 +114,4 @@ export enum PaymentStatus {
 }
 
 export * from './device-catalog';
+export * from './hardware-identifiers';

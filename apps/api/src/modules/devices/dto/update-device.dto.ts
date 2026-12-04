@@ -29,4 +29,21 @@ export class UpdateDeviceDto {
   @IsOptional()
   @IsBoolean()
   protectionEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Optional 15-digit real GSMA IMEI when legitimately obtained by the owner (*#06#)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  imei?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional original manufacturer hardware serial number',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  serialNumber?: string;
 }

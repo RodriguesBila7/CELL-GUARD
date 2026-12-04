@@ -7,7 +7,12 @@ import {
 } from 'node:crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DeviceIdentifierType } from '@mobiguard/shared-types';
+import {
+  DeviceIdentifierType,
+  DevicePlatform,
+  validateRealImei,
+  validateRealSerialNumber,
+} from '@mobiguard/shared-types';
 
 export interface ProtectedIdentifierPayload {
   identifierType: DeviceIdentifierType;
@@ -61,45 +66,34 @@ export class IdentifierCryptoService {
   }
 
   normalizeAndValidateImei(rawImei?: string | null): string | null {
-    if (!rawImei) {
-      return null;
-    }
-
-    const compact = rawImei.replace(/[\s-]/g, '').trim();
-    if (!compact || compact.toUpperCase() === 'RESTRICTED') {
-      return null;
-    }
-
-    if (!/^\d{15}$/.test(compact) || !this.passesLuhnCheck(compact)) {
+    const result = validateRealImei(rawImei);
+    if (!result.valid) {
       throw new BadRequestException(
-        'Invalid IMEI format. Provide a valid 15-digit IMEI or omit when restricted by Android.',
+        result.error ??
+          'Invalid IMEI format. Provide a valid 15-digit IMEI or omit when restricted by Android.',
       );
     }
 
-    return compact;
+    return result.normalized;
   }
 
-  normalizeSerialNumber(rawSerial?: string | null): string | null {
-    if (!rawSerial) {
-      return null;
-    }
-
-    const normalized = rawSerial.trim().toUpperCase();
-    if (
-      !normalized ||
-      normalized === 'RESTRICTED' ||
-      normalized === 'UNKNOWN'
-    ) {
-      return null;
-    }
-
-    if (!/^[A-Z0-9_-]{4,64}$/.test(normalized)) {
+  normalizeSerialNumber(
+    rawSerial?: string | null,
+    context?: { platform?: DevicePlatform; brand?: string },
+  ): string | null {
+    const result = validateRealSerialNumber(
+      rawSerial,
+      context?.platform,
+      context?.brand,
+    );
+    if (!result.valid) {
       throw new BadRequestException(
-        'Invalid serial number format (expected 4-64 alphanumeric characters).',
+        result.error ??
+          'Invalid serial number format (expected 8-32 real alphanumeric characters with digits).',
       );
     }
 
-    return normalized;
+    return result.normalized;
   }
 
   protectIdentifier(
@@ -154,20 +148,5 @@ export class IdentifierCryptoService {
       decipher.final(),
     ]);
     return decrypted.toString('utf8');
-  }
-
-  private passesLuhnCheck(digits: string): boolean {
-    let sum = 0;
-    for (let i = 0; i < digits.length; i += 1) {
-      let digit = Number(digits[digits.length - 1 - i]);
-      if (i % 2 === 1) {
-        digit *= 2;
-        if (digit > 9) {
-          digit -= 9;
-        }
-      }
-      sum += digit;
-    }
-    return sum % 10 === 0;
   }
 }
