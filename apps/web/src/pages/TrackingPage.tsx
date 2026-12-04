@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { DevicePlatform } from '@mobiguard/shared-types';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { ConnectionType, DevicePlatform } from '@mobiguard/shared-types';
 import { LocationMap } from '../components/LocationMap';
 import { StatusBadge } from '../components/StatusBadge';
 import {
@@ -10,6 +10,7 @@ import {
   mobiguardApi,
 } from '../services/mobiguard.api';
 import {
+  assessGpsPrecision,
   buildExternalMapLinks,
   captureCurrentBrowserLocation,
   PLATFORM_LOCATOR_SERVICES,
@@ -37,6 +38,21 @@ export function TrackingPage({
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [calibrationStatus, setCalibrationStatus] = useState<string | null>(
+    null,
+  );
+
+  // Full CRUD form & interactive map pin state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingPointId, setEditingPointId] = useState<string | null>(null);
+  const [draftLat, setDraftLat] = useState('-25.969200');
+  const [draftLng, setDraftLng] = useState('32.573200');
+  const [draftAccuracy, setDraftAccuracy] = useState('5');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [draftConnType, setDraftConnType] = useState<ConnectionType>(
+    ConnectionType.WIFI,
+  );
+  const [savingPoint, setSavingPoint] = useState(false);
 
   const selectedDevice = useMemo(
     () => devices.find((d) => d.id === selectedDeviceId) ?? null,
@@ -84,19 +100,21 @@ export function TrackingPage({
 
   useEffect(() => {
     if (selectedDeviceId) {
+      setEditorOpen(false);
+      setEditingPointId(null);
       void loadTracking(selectedDeviceId);
     }
   }, [selectedDeviceId, loadTracking]);
 
   useEffect(() => {
-    if (!selectedDeviceId || !autoRefresh) {
+    if (!selectedDeviceId || !autoRefresh || editorOpen) {
       return;
     }
     const timer = window.setInterval(() => {
       void loadTracking(selectedDeviceId);
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [selectedDeviceId, autoRefresh, loadTracking]);
+  }, [selectedDeviceId, autoRefresh, editorOpen, loadTracking]);
 
   useEffect(() => {
     if (livePoint && livePoint.deviceId === selectedDeviceId) {
@@ -137,6 +155,57 @@ export function TrackingPage({
     return () => controller.abort();
   }, [activePoint]);
 
+  const parsedDraftCoords = useMemo(() => {
+    const lat = Number(draftLat);
+    const lng = Number(draftLng);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180
+    ) {
+      return { latitude: lat, longitude: lng };
+    }
+    return null;
+  }, [draftLat, draftLng]);
+
+  const handlePickCoordinates = useCallback(
+    (coords: { latitude: number; longitude: number }) => {
+      setDraftLat(coords.latitude.toFixed(6));
+      setDraftLng(coords.longitude.toFixed(6));
+      setDraftAccuracy('5');
+    },
+    [],
+  );
+
+  const openNewPointEditor = () => {
+    setError(null);
+    setInfo(null);
+    setEditingPointId(null);
+    if (activePoint) {
+      setDraftLat(activePoint.latitude.toFixed(6));
+      setDraftLng(activePoint.longitude.toFixed(6));
+      setDraftAccuracy('5');
+    }
+    setDraftNotes('');
+    setDraftConnType(ConnectionType.WIFI);
+    setEditorOpen(true);
+  };
+
+  const openEditPointEditor = (point: LocationPoint) => {
+    setError(null);
+    setInfo(null);
+    setEditingPointId(point.id);
+    setDraftLat(point.latitude.toFixed(6));
+    setDraftLng(point.longitude.toFixed(6));
+    setDraftAccuracy(String(Math.min(point.accuracyMeters, 15)));
+    setDraftNotes(point.notes ?? '');
+    setDraftConnType(point.connectionType);
+    setEditorOpen(true);
+  };
+
   const handleCaptureAndSendGps = async () => {
     if (!selectedDeviceId) {
       return;
@@ -144,15 +213,30 @@ export function TrackingPage({
     setError(null);
     setInfo(null);
     setLocating(true);
+    setCalibrationStatus('A iniciar leitura GNSS / GPS multi-amostra...');
     try {
-      const gpsPayload = await captureCurrentBrowserLocation();
+      const gpsPayload = await captureCurrentBrowserLocation({
+        onProgress: ({ sampleCount, accuracyMeters }) => {
+          setCalibrationStatus(
+            `A convergir sinal exacto... amostra ${sampleCount} · melhor raio ±${accuracyMeters} m`,
+          );
+        },
+      });
       const saved = await mobiguardApi.checkInDeviceLocation(
         selectedDeviceId,
         gpsPayload,
       );
-      setInfo(
-        `Posição GPS real registada (${saved.latitude.toFixed(6)}, ${saved.longitude.toFixed(6)} · ±${saved.accuracyMeters} m · ${saved.provider}).`,
+      const assessment = assessGpsPrecision(
+        saved.accuracyMeters,
+        saved.provider,
       );
+      setInfo(
+        `Posição registada (${saved.latitude.toFixed(6)}, ${saved.longitude.toFixed(6)} · ${assessment.label}).`,
+      );
+      if (assessment.needsCalibrationHint) {
+        setDraftLat(saved.latitude.toFixed(6));
+        setDraftLng(saved.longitude.toFixed(6));
+      }
       await loadTracking(selectedDeviceId);
     } catch (err) {
       setError(
@@ -162,6 +246,134 @@ export function TrackingPage({
       );
     } finally {
       setLocating(false);
+      setCalibrationStatus(null);
+    }
+  };
+
+  const handleSavePointCrud = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedDeviceId) {
+      return;
+    }
+    const latitude = Number(draftLat);
+    const longitude = Number(draftLng);
+    const accuracyMeters = Number(draftAccuracy);
+
+    if (
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      setError(
+        'Coordenadas inválidas. Latitude deve estar entre -90 e 90 e Longitude entre -180 e 180.',
+      );
+      return;
+    }
+    if (!Number.isFinite(accuracyMeters) || accuracyMeters < 1) {
+      setError('A precisão deve ser pelo menos 1 metro.');
+      return;
+    }
+
+    setError(null);
+    setInfo(null);
+    setSavingPoint(true);
+    try {
+      if (editingPointId) {
+        await mobiguardApi.updateDeviceLocation(
+          selectedDeviceId,
+          editingPointId,
+          {
+            latitude,
+            longitude,
+            accuracyMeters,
+            connectionType: draftConnType,
+            provider: 'manual-calibration',
+            notes: draftNotes.trim() || null,
+          },
+        );
+        setInfo(
+          `Ponto calibrado e actualizado (${latitude.toFixed(6)}, ${longitude.toFixed(6)} · ±${accuracyMeters} m).`,
+        );
+      } else {
+        await mobiguardApi.createDeviceLocation(selectedDeviceId, {
+          latitude,
+          longitude,
+          accuracyMeters,
+          connectionType: draftConnType,
+          provider: 'manual-calibration',
+          ...(draftNotes.trim() ? { notes: draftNotes.trim() } : {}),
+          recordedAt: new Date().toISOString(),
+        });
+        setInfo(
+          `Novo ponto exacto registado (${latitude.toFixed(6)}, ${longitude.toFixed(6)}).`,
+        );
+      }
+      setEditorOpen(false);
+      setEditingPointId(null);
+      await loadTracking(selectedDeviceId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Falha ao guardar o ponto de localização.',
+      );
+    } finally {
+      setSavingPoint(false);
+    }
+  };
+
+  const handleDeletePoint = async (locationId: string) => {
+    if (!selectedDeviceId) {
+      return;
+    }
+    setError(null);
+    setInfo(null);
+    try {
+      await mobiguardApi.deleteDeviceLocation(selectedDeviceId, locationId);
+      if (editingPointId === locationId) {
+        setEditorOpen(false);
+        setEditingPointId(null);
+      }
+      setInfo('Registo de localização removido do histórico.');
+      await loadTracking(selectedDeviceId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível eliminar o registo.',
+      );
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (!selectedDeviceId || history.length === 0) {
+      return;
+    }
+    if (
+      !window.confirm(
+        'Tem a certeza que pretende limpar todo o histórico de coordenadas deste dispositivo?',
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setInfo(null);
+    try {
+      const res =
+        await mobiguardApi.clearDeviceLocationHistory(selectedDeviceId);
+      setEditorOpen(false);
+      setEditingPointId(null);
+      setInfo(`Histórico limpo (${res.deletedCount} registo(s) removidos).`);
+      await loadTracking(selectedDeviceId);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao limpar histórico de coordenadas.',
+      );
     }
   };
 
@@ -188,6 +400,10 @@ export function TrackingPage({
       )
     : null;
 
+  const precisionAssessment = activePoint
+    ? assessGpsPrecision(activePoint.accuracyMeters, activePoint.provider)
+    : null;
+
   return (
     <div>
       <div className="mg-page-header">
@@ -196,13 +412,13 @@ export function TrackingPage({
           <p className="mg-page-subtitle">
             {selectedDevice
               ? `${selectedDevice.brand} ${selectedDevice.model} · ${selectedDevice.platform}${selectedDevice.networkGeneration ? ` · ${selectedDevice.networkGeneration}` : ''} · ${selectedDevice.osVersion ?? 'SO N/D'}`
-              : 'Coordenadas autorizadas, serviços Google Maps / iOS Find My e estado real de GPS'}
+              : 'Coordenadas autorizadas, calibração de pino exacto e CRUD completo de localizações'}
           </p>
         </div>
         <div className="mg-toolbar">
           <select
             className="mg-select"
-            style={{ width: 280 }}
+            style={{ width: 260 }}
             value={selectedDeviceId ?? ''}
             onChange={(e) => onSelectDevice(e.target.value)}
           >
@@ -224,7 +440,14 @@ export function TrackingPage({
                 disabled={locating}
                 onClick={() => void handleCaptureAndSendGps()}
               >
-                {locating ? 'A obter GPS...' : 'Localizar Agora (GPS Real)'}
+                {locating ? 'A calibrar GPS...' : 'Localizar Agora (GPS Real)'}
+              </button>
+              <button
+                type="button"
+                className="mg-btn mg-btn-secondary"
+                onClick={openNewPointEditor}
+              >
+                + Calibrar / Novo Ponto
               </button>
               <button
                 type="button"
@@ -255,6 +478,9 @@ export function TrackingPage({
         </div>
       </div>
 
+      {calibrationStatus && (
+        <div className="mg-alert mg-alert-info">{calibrationStatus}</div>
+      )}
       {error && <div className="mg-alert mg-alert-error">{error}</div>}
       {info && <div className="mg-alert mg-alert-success">{info}</div>}
 
@@ -268,7 +494,14 @@ export function TrackingPage({
           </div>
           <div className="mg-kpi">
             <div className="mg-kpi-label">Estado GPS / Permissões</div>
-            <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div
+              style={{
+                marginTop: 6,
+                display: 'flex',
+                gap: 6,
+                flexWrap: 'wrap',
+              }}
+            >
               <span
                 className={`mg-badge ${locStatus.gpsEnabled ? 'mg-badge-green' : 'mg-badge-red'}`}
               >
@@ -284,13 +517,15 @@ export function TrackingPage({
             </div>
           </div>
           <div className="mg-kpi">
-            <div className="mg-kpi-label">Ligação / Bateria</div>
-            <div style={{ marginTop: 6, fontWeight: 600 }}>
-              {locStatus.connectionType ?? 'N/D'} · {locStatus.trackingProfile}
-              {activePoint?.batteryLevel !== null &&
-              activePoint?.batteryLevel !== undefined
-                ? ` · ${activePoint.batteryLevel}% bat.`
-                : ''}
+            <div className="mg-kpi-label">Qualidade do Sinal</div>
+            <div style={{ marginTop: 6 }}>
+              {precisionAssessment ? (
+                <span className={`mg-badge ${precisionAssessment.badgeClass}`}>
+                  {precisionAssessment.label}
+                </span>
+              ) : (
+                <span className="mg-badge mg-badge-neutral">Sem leitura</span>
+              )}
             </div>
           </div>
           <div className="mg-kpi">
@@ -304,10 +539,123 @@ export function TrackingPage({
                   {activePoint.isStale ? '(Antiga)' : '(Recente)'}
                 </span>
               ) : (
-                <span className="mg-badge mg-badge-neutral">Sem coordenadas</span>
+                <span className="mg-badge mg-badge-neutral">
+                  Sem coordenadas
+                </span>
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {editorOpen && selectedDeviceId && (
+        <div className="mg-panel">
+          <div
+            className="mg-toolbar"
+            style={{ justifyContent: 'space-between', marginBottom: 10 }}
+          >
+            <h2 className="mg-panel-title" style={{ margin: 0 }}>
+              {editingPointId
+                ? 'Editar & Calibrar Ponto de Localização'
+                : 'Registar Ponto Calibrado / Exacto'}
+            </h2>
+            <button
+              type="button"
+              className="mg-btn mg-btn-secondary"
+              onClick={() => {
+                setEditorOpen(false);
+                setEditingPointId(null);
+              }}
+            >
+              Fechar editor
+            </button>
+          </div>
+          <p className="mg-hint" style={{ marginBottom: 12 }}>
+            Em computadores ou interiores onde a rede Wi-Fi/IP apresenta desvio
+            de dezenas de metros, clique no mapa (ou arraste o pino azul na{' '}
+            <strong>Vista Satélite</strong>) para fixar a localização exacta.
+          </p>
+          <form onSubmit={(e) => void handleSavePointCrud(e)}>
+            <div className="mg-form-grid">
+              <div className="mg-field">
+                <label className="mg-label">Latitude (WGS84)</label>
+                <input
+                  className="mg-input"
+                  value={draftLat}
+                  onChange={(e) => setDraftLat(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="mg-field">
+                <label className="mg-label">Longitude (WGS84)</label>
+                <input
+                  className="mg-input"
+                  value={draftLng}
+                  onChange={(e) => setDraftLng(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="mg-field">
+                <label className="mg-label">Precisão (metros)</label>
+                <input
+                  className="mg-input"
+                  type="number"
+                  min={1}
+                  max={100000}
+                  value={draftAccuracy}
+                  onChange={(e) => setDraftAccuracy(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="mg-field">
+                <label className="mg-label">Tipo de ligação</label>
+                <select
+                  className="mg-select"
+                  value={draftConnType}
+                  onChange={(e) =>
+                    setDraftConnType(e.target.value as ConnectionType)
+                  }
+                >
+                  <option value={ConnectionType.WIFI}>Wi-Fi</option>
+                  <option value={ConnectionType.MOBILE_DATA}>
+                    Dados Móveis (4G/5G)
+                  </option>
+                  <option value={ConnectionType.OTHER}>Outra / Manual</option>
+                </select>
+              </div>
+              <div className="mg-field">
+                <label className="mg-label">Referência / Nota (opcional)</label>
+                <input
+                  className="mg-input"
+                  maxLength={280}
+                  value={draftNotes}
+                  onChange={(e) => setDraftNotes(e.target.value)}
+                  placeholder="Ex.: Portão principal / Bloco B / Verificado"
+                />
+              </div>
+            </div>
+            <div className="mg-toolbar">
+              <button
+                type="submit"
+                className="mg-btn mg-btn-primary"
+                disabled={savingPoint}
+              >
+                {savingPoint
+                  ? 'A guardar...'
+                  : editingPointId
+                    ? 'Guardar Calibração'
+                    : 'Criar Ponto Exacto'}
+              </button>
+              <button
+                type="button"
+                className="mg-btn mg-btn-secondary"
+                disabled={locating}
+                onClick={() => void handleCaptureAndSendGps()}
+              >
+                Recapturar GNSS Agora
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -320,6 +668,15 @@ export function TrackingPage({
             Mapa de Posicionamento &amp; Serviços Google / iOS
           </h2>
           <div className="mg-toolbar">
+            {activePoint && !editorOpen && (
+              <button
+                type="button"
+                className="mg-btn mg-btn-secondary"
+                onClick={() => openEditPointEditor(activePoint)}
+              >
+                Ajustar Pino Exacto
+              </button>
+            )}
             {(!selectedDevice ||
               selectedDevice.platform === DevicePlatform.ANDROID) && (
               <a
@@ -353,6 +710,9 @@ export function TrackingPage({
               ? `${selectedDevice.brand} ${selectedDevice.model} (${selectedDevice.deviceCode})`
               : undefined
           }
+          calibrationMode={editorOpen}
+          draftCoordinates={parsedDraftCoords}
+          onPickCoordinates={handlePickCoordinates}
         />
 
         {activePoint && externalLinks && (
@@ -367,6 +727,11 @@ export function TrackingPage({
               <strong>Provedor:</strong> <code>{activePoint.provider}</code> ·{' '}
               <strong>Recolhida:</strong>{' '}
               {new Date(activePoint.recordedAt).toLocaleString()}
+              {activePoint.notes && (
+                <div style={{ marginTop: 4, color: '#1e3a8a', fontSize: 12 }}>
+                  <strong>Nota do operador:</strong> {activePoint.notes}
+                </div>
+              )}
               {resolvedAddress && (
                 <div style={{ marginTop: 4, color: '#475569', fontSize: 12 }}>
                   <strong>Endereço aproximado:</strong> {resolvedAddress}
@@ -420,9 +785,23 @@ export function TrackingPage({
       </div>
 
       <div className="mg-panel">
-        <h2 className="mg-panel-title">
-          Histórico de localizações ({history.length})
-        </h2>
+        <div
+          className="mg-toolbar"
+          style={{ justifyContent: 'space-between', marginBottom: 12 }}
+        >
+          <h2 className="mg-panel-title" style={{ margin: 0 }}>
+            Histórico de localizações ({history.length})
+          </h2>
+          {history.length > 0 && selectedDeviceId && (
+            <button
+              type="button"
+              className="mg-btn mg-btn-danger"
+              onClick={() => void handleClearHistory()}
+            >
+              Limpar Histórico
+            </button>
+          )}
+        </div>
         <div className="mg-table-wrap">
           <table className="mg-table">
             <thead>
@@ -432,15 +811,14 @@ export function TrackingPage({
                 <th>Longitude</th>
                 <th>Precisão</th>
                 <th>Provedor</th>
-                <th>Ligação</th>
-                <th>Bateria</th>
-                <th>Mapa</th>
+                <th>Referência / Nota</th>
+                <th>Acções CRUD</th>
               </tr>
             </thead>
             <tbody>
               {history.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ color: '#475569' }}>
+                  <td colSpan={7} style={{ color: '#475569' }}>
                     Sem histórico de coordenadas disponível.
                   </td>
                 </tr>
@@ -451,6 +829,10 @@ export function TrackingPage({
                     point.longitude,
                     selectedDevice?.deviceCode ?? 'MobiGuard',
                   );
+                  const rowPrecision = assessGpsPrecision(
+                    point.accuracyMeters,
+                    point.provider,
+                  );
                   return (
                     <tr key={point.id}>
                       <td>{new Date(point.recordedAt).toLocaleString()}</td>
@@ -460,26 +842,43 @@ export function TrackingPage({
                       <td>
                         <code>{point.longitude.toFixed(6)}</code>
                       </td>
-                      <td>{point.accuracyMeters} m</td>
+                      <td>
+                        <span className={`mg-badge ${rowPrecision.badgeClass}`}>
+                          ±{point.accuracyMeters} m
+                        </span>
+                      </td>
                       <td>
                         <code>{point.provider}</code>
                       </td>
-                      <td>{point.connectionType}</td>
+                      <td>{point.notes ?? '—'}</td>
                       <td>
-                        {point.batteryLevel !== null
-                          ? `${point.batteryLevel}%`
-                          : 'N/D'}
-                      </td>
-                      <td>
-                        <a
-                          href={rowLinks.googleMapsPinUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="mg-btn mg-btn-secondary"
-                          style={{ padding: '4px 8px', fontSize: 12 }}
-                        >
-                          Google Maps
-                        </a>
+                        <div className="mg-row-actions">
+                          <a
+                            href={rowLinks.googleMapsPinUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mg-btn mg-btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: 12 }}
+                          >
+                            Maps
+                          </a>
+                          <button
+                            type="button"
+                            className="mg-btn mg-btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: 12 }}
+                            onClick={() => openEditPointEditor(point)}
+                          >
+                            Calibrar
+                          </button>
+                          <button
+                            type="button"
+                            className="mg-btn mg-btn-danger"
+                            style={{ padding: '4px 8px', fontSize: 12 }}
+                            onClick={() => void handleDeletePoint(point.id)}
+                          >
+                            Eliminar
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

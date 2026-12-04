@@ -64,6 +64,9 @@ export class DeviceLocationEntity {
   @Column({ name: 'provider', type: 'varchar', length: 32, default: 'fused' })
   provider!: string;
 
+  @Column({ name: 'notes', type: 'varchar', length: 280, nullable: true })
+  notes!: string | null;
+
   @Column({ name: 'recorded_at', type: 'timestamptz' })
   recordedAt!: Date;
 

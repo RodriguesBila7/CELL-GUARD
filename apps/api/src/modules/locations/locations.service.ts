@@ -22,6 +22,8 @@ import { DeviceEntity } from '../devices/entities/device.entity';
 import { DeviceAccessPolicy } from '../devices/policies/device-access.policy';
 import { LocationHistoryQueryDto } from './dto/location-query.dto';
 import {
+  ClearLocationsResponseDto,
+  DeleteLocationResponseDto,
   LatestLocationResponseDto,
   LocationPointDto,
   LocationStatusResponseDto,
@@ -31,6 +33,8 @@ import {
   SubmitLocationDto,
   UpdateLocationStatusDto,
 } from './dto/submit-location.dto';
+import { UpdateLocationDto } from './dto/update-location.dto';
+import { DeviceLocationEntity } from './entities/device-location.entity';
 import { AuthenticatedDevice } from './guards/device-auth.guard';
 import { LocationsGateway } from './locations.gateway';
 import { LocationsRepository } from './locations.repository';
@@ -75,11 +79,7 @@ export class LocationsService {
     dto: SubmitLocationDto,
     meta: { ipAddress: string | null; userAgent: string | null },
   ): Promise<LocationPointDto> {
-    const device = await this.devicesRepository.findById(deviceId);
-    if (!device) {
-      throw new NotFoundException('Device not found');
-    }
-    this.deviceAccessPolicy.assertCanManage(actor, device);
+    const device = await this.requireManageableDevice(deviceId, actor);
 
     if (
       device.businessStatus === DeviceBusinessStatus.UNLINKED ||
@@ -105,6 +105,7 @@ export class LocationsService {
         platform: device.platform,
         provider: dto.provider,
         accuracyMeters: pointDto.accuracyMeters,
+        locationId: pointDto.id,
       },
     });
     return pointDto;
@@ -170,6 +171,7 @@ export class LocationsService {
       batteryLevel: dto.batteryLevel ?? null,
       connectionType: dto.connectionType,
       provider: dto.provider,
+      notes: dto.notes?.trim() || null,
       recordedAt,
     });
 
@@ -343,6 +345,157 @@ export class LocationsService {
     };
   }
 
+  async getLocationById(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    locationId: string,
+  ): Promise<LocationPointDto> {
+    const device = await this.requireReadableDevice(actor, deviceId);
+    const entity = await this.locationsRepository.findById(
+      device.id,
+      locationId,
+    );
+    if (!entity) {
+      throw new NotFoundException('Location record not found');
+    }
+    return LocationPointDto.fromEntity(entity, this.staleAfterSeconds);
+  }
+
+  async updateLocation(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    locationId: string,
+    dto: UpdateLocationDto,
+    meta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<LocationPointDto> {
+    const device = await this.requireManageableDevice(deviceId, actor);
+    const existing = await this.locationsRepository.findById(
+      device.id,
+      locationId,
+    );
+    if (!existing) {
+      throw new NotFoundException('Location record not found');
+    }
+
+    const updates: Partial<DeviceLocationEntity> = {};
+    if (dto.latitude !== undefined) updates.latitude = dto.latitude;
+    if (dto.longitude !== undefined) updates.longitude = dto.longitude;
+    if (dto.accuracyMeters !== undefined) {
+      updates.accuracyMeters = dto.accuracyMeters;
+    }
+    if (dto.altitudeMeters !== undefined) {
+      updates.altitudeMeters = dto.altitudeMeters;
+    }
+    if (dto.connectionType !== undefined) {
+      updates.connectionType = dto.connectionType;
+    }
+    if (dto.provider !== undefined) {
+      updates.provider = dto.provider.trim() || existing.provider;
+    }
+    if (dto.notes !== undefined) {
+      updates.notes = dto.notes === null ? null : dto.notes.trim() || null;
+    }
+    if (dto.recordedAt !== undefined) {
+      updates.recordedAt = this.parseAndValidateTimestamp(dto.recordedAt);
+    }
+
+    const saved =
+      Object.keys(updates).length > 0
+        ? ((await this.locationsRepository.updateLocation(
+            device.id,
+            locationId,
+            updates,
+          )) ?? existing)
+        : existing;
+
+    const pointDto = LocationPointDto.fromEntity(saved, this.staleAfterSeconds);
+    const latest = await this.locationsRepository.findLatestByDeviceId(
+      device.id,
+    );
+    if (!latest || latest.id === saved.id) {
+      this.locationsGateway.emitLocationUpdated(device.ownerUserId, pointDto);
+    }
+
+    await this.auditService.record({
+      actorUserId: actor.sub,
+      action: 'DEVICE_LOCATION_UPDATED',
+      resourceType: 'device',
+      resourceId: device.id,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: {
+        locationId: saved.id,
+        updatedFields: Object.keys(updates),
+      },
+    });
+
+    return pointDto;
+  }
+
+  async deleteLocation(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    locationId: string,
+    meta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<DeleteLocationResponseDto> {
+    const device = await this.requireManageableDevice(deviceId, actor);
+    const deleted = await this.locationsRepository.deleteById(
+      device.id,
+      locationId,
+    );
+    if (!deleted) {
+      throw new NotFoundException('Location record not found');
+    }
+
+    const nextLatest = await this.locationsRepository.findLatestByDeviceId(
+      device.id,
+    );
+    await Promise.all([
+      this.devicesRepository.updateDevice(device.id, {
+        lastSeenAt: nextLatest?.recordedAt ?? null,
+      }),
+      this.auditService.record({
+        actorUserId: actor.sub,
+        action: 'DEVICE_LOCATION_DELETED',
+        resourceType: 'device',
+        resourceId: device.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { locationId },
+      }),
+    ]);
+
+    return { deleted: true, locationId };
+  }
+
+  async clearLocationHistory(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    meta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<ClearLocationsResponseDto> {
+    const device = await this.requireManageableDevice(deviceId, actor);
+    const deletedCount = await this.locationsRepository.deleteAllByDeviceId(
+      device.id,
+    );
+
+    await Promise.all([
+      this.devicesRepository.updateDevice(device.id, {
+        lastSeenAt: null,
+      }),
+      this.auditService.record({
+        actorUserId: actor.sub,
+        action: 'DEVICE_LOCATIONS_CLEARED',
+        resourceType: 'device',
+        resourceId: device.id,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        metadata: { deletedCount },
+      }),
+    ]);
+
+    return { deletedCount };
+  }
+
   async getLocationStatus(
     actor: AuthenticatedUser,
     deviceId: string,
@@ -369,6 +522,18 @@ export class LocationsService {
       throw new NotFoundException('Device not found');
     }
     this.deviceAccessPolicy.assertCanRead(actor, device);
+    return device;
+  }
+
+  private async requireManageableDevice(
+    deviceId: string,
+    actor: AuthenticatedUser,
+  ): Promise<DeviceEntity> {
+    const device = await this.devicesRepository.findById(deviceId);
+    if (!device) {
+      throw new NotFoundException('Device not found');
+    }
+    this.deviceAccessPolicy.assertCanManage(actor, device);
     return device;
   }
 

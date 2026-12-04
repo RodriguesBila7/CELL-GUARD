@@ -44,6 +44,9 @@ export class LocationPointDto {
   @ApiProperty({ example: 'fused' })
   provider!: string;
 
+  @ApiPropertyOptional({ nullable: true })
+  notes!: string | null;
+
   @ApiProperty()
   recordedAt!: Date;
 
@@ -77,6 +80,7 @@ export class LocationPointDto {
       batteryLevel: entity.batteryLevel,
       connectionType: entity.connectionType,
       provider: entity.provider,
+      notes: entity.notes ?? null,
       recordedAt: entity.recordedAt,
       receivedAt: entity.receivedAt,
       ageSeconds,
@@ -167,4 +171,17 @@ export class LocationStatusResponseDto {
 
   @ApiProperty()
   isLocationStale!: boolean;
+}
+
+export class DeleteLocationResponseDto {
+  @ApiProperty()
+  deleted!: boolean;
+
+  @ApiProperty({ format: 'uuid' })
+  locationId!: string;
+}
+
+export class ClearLocationsResponseDto {
+  @ApiProperty()
+  deletedCount!: number;
 }

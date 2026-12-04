@@ -27,8 +27,8 @@ export function buildExternalMapLinks(
   )?.trim();
 
   const googleEmbedUrl = googleApiKey
-    ? `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(googleApiKey)}&q=${lat},${lng}&zoom=16`
-    : `https://maps.google.com/maps?q=${lat},${lng}&z=16&output=embed`;
+    ? `https://www.google.com/maps/embed/v1/place?key=${encodeURIComponent(googleApiKey)}&q=${lat},${lng}&zoom=17`
+    : `https://maps.google.com/maps?q=${lat},${lng}&z=17&output=embed`;
 
   return {
     googleMapsPinUrl: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
@@ -50,9 +50,48 @@ export interface BrowserGpsCheckInPayload {
   batteryLevel?: number;
   connectionType: ConnectionType;
   provider: string;
+  notes?: string;
   recordedAt: string;
   foregroundPermissionGranted: boolean;
   backgroundPermissionGranted: boolean;
+}
+
+export interface GpsPrecisionAssessment {
+  label: string;
+  badgeClass: 'mg-badge-green' | 'mg-badge-blue' | 'mg-badge-amber';
+  needsCalibrationHint: boolean;
+}
+
+export function assessGpsPrecision(
+  accuracyMeters: number,
+  provider?: string,
+): GpsPrecisionAssessment {
+  if (provider === 'manual-calibration') {
+    return {
+      label: 'Calibrado manualmente no mapa',
+      badgeClass: 'mg-badge-green',
+      needsCalibrationHint: false,
+    };
+  }
+  if (accuracyMeters <= 20) {
+    return {
+      label: `Alta precisão GNSS (±${accuracyMeters} m)`,
+      badgeClass: 'mg-badge-green',
+      needsCalibrationHint: false,
+    };
+  }
+  if (accuracyMeters <= 80) {
+    return {
+      label: `Precisão moderada Wi-Fi/Rede (±${accuracyMeters} m)`,
+      badgeClass: 'mg-badge-blue',
+      needsCalibrationHint: true,
+    };
+  }
+  return {
+    label: `Sinal aproximado IP/Célula (±${accuracyMeters} m) — pode calibrar o pino no mapa`,
+    badgeClass: 'mg-badge-amber',
+    needsCalibrationHint: true,
+  };
 }
 
 interface NavigatorWithExtras extends Navigator {
@@ -60,15 +99,15 @@ interface NavigatorWithExtras extends Navigator {
   connection?: { type?: string };
 }
 
-function detectLocationProviderLabel(): string {
+function detectLocationProviderLabel(accuracyMeters: number): string {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   if (/iPhone|iPad|iPod/i.test(ua)) {
-    return 'apple-corelocation';
+    return accuracyMeters <= 25 ? 'apple-corelocation-gps' : 'apple-corelocation';
   }
   if (/Android/i.test(ua)) {
-    return 'google-location-services';
+    return accuracyMeters <= 25 ? 'google-gps-high-accuracy' : 'google-location-services';
   }
-  return 'browser-gps';
+  return accuracyMeters <= 25 ? 'browser-gnss-locked' : 'browser-network-triangulation';
 }
 
 function detectConnectionType(): ConnectionType {
@@ -83,33 +122,122 @@ function detectConnectionType(): ConnectionType {
   return ConnectionType.OTHER;
 }
 
-export async function captureCurrentBrowserLocation(): Promise<BrowserGpsCheckInPayload> {
+function formatGeolocationError(err: GeolocationPositionError): Error {
+  if (err.code === 1) {
+    return new Error(
+      'Permissão de localização recusada no navegador/telemóvel. Autorize o acesso GPS e tente novamente.',
+    );
+  }
+  if (err.code === 2) {
+    return new Error(
+      'Sinal GPS/localização indisponível neste momento. Verifique se a localização está activa no dispositivo.',
+    );
+  }
+  return new Error(
+    'Tempo limite excedido ao obter coordenadas GPS de alta precisão.',
+  );
+}
+
+/**
+ * Captures browser/device coordinates across a short multi-sample window so GNSS/Wi-Fi
+ * hardware converges instead of settling for the first coarse cached fix.
+ */
+export async function captureCurrentBrowserLocation(options?: {
+  onProgress?: (sample: { sampleCount: number; accuracyMeters: number }) => void;
+  calibrationWindowMs?: number;
+  targetAccuracyMeters?: number;
+}): Promise<BrowserGpsCheckInPayload> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     throw new Error(
       'Este navegador não suporta a API de Geolocalização (GPS).',
     );
   }
 
-  const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(resolve, reject, {
-      enableHighAccuracy: true,
-      timeout: 15000,
-      maximumAge: 0,
-    });
-  }).catch((err: GeolocationPositionError) => {
-    if (err.code === 1) {
-      throw new Error(
-        'Permissão de localização recusada no navegador/telemóvel. Autorize o acesso GPS e tente novamente.',
+  const calibrationWindowMs = options?.calibrationWindowMs ?? 6500;
+  const targetAccuracyMeters = options?.targetAccuracyMeters ?? 15;
+
+  const bestPosition = await new Promise<GeolocationPosition>((resolve, reject) => {
+    if (typeof navigator.geolocation.watchPosition !== 'function') {
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        (err) => reject(formatGeolocationError(err)),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
       );
+      return;
     }
-    if (err.code === 2) {
-      throw new Error(
-        'Sinal GPS/localização indisponível neste momento. Verifique se a localização está activa no dispositivo.',
-      );
-    }
-    throw new Error(
-      'Tempo limite excedido ao obter coordenadas GPS de alta precisão.',
+
+    let settled = false;
+    let best: GeolocationPosition | null = null;
+    let sampleCount = 0;
+    let watchId = 0;
+    let windowTimer: number | undefined;
+    let hardTimeoutTimer: number | undefined;
+
+    const cleanup = () => {
+      if (watchId) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      if (windowTimer !== undefined) {
+        window.clearTimeout(windowTimer);
+      }
+      if (hardTimeoutTimer !== undefined) {
+        window.clearTimeout(hardTimeoutTimer);
+      }
+    };
+
+    const finishWithBest = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (best) {
+        resolve(best);
+      } else {
+        reject(
+          new Error(
+            'Não foi possível obter uma leitura GPS dentro do tempo limite.',
+          ),
+        );
+      }
+    };
+
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (settled) return;
+        sampleCount += 1;
+        if (!best || pos.coords.accuracy < best.coords.accuracy) {
+          best = pos;
+        }
+        options?.onProgress?.({
+          sampleCount,
+          accuracyMeters: Math.max(1, Math.round(best.coords.accuracy)),
+        });
+
+        if (best.coords.accuracy <= targetAccuracyMeters || sampleCount >= 5) {
+          finishWithBest();
+        }
+      },
+      (err) => {
+        if (settled) return;
+        if (best) {
+          finishWithBest();
+        } else {
+          settled = true;
+          cleanup();
+          reject(formatGeolocationError(err));
+        }
+      },
+      { enableHighAccuracy: true, timeout: 18000, maximumAge: 0 },
     );
+
+    windowTimer = window.setTimeout(() => {
+      if (best) {
+        finishWithBest();
+      }
+    }, calibrationWindowMs);
+
+    hardTimeoutTimer = window.setTimeout(() => {
+      finishWithBest();
+    }, 18500);
   });
 
   let batteryLevel: number | undefined;
@@ -123,11 +251,13 @@ export async function captureCurrentBrowserLocation(): Promise<BrowserGpsCheckIn
     }
   }
 
-  const { coords, timestamp } = position;
+  const { coords, timestamp } = bestPosition;
+  const roundedAccuracy = Math.max(1, Math.round(coords.accuracy));
+
   return {
     latitude: coords.latitude,
     longitude: coords.longitude,
-    accuracyMeters: Math.max(1, Math.round(coords.accuracy)),
+    accuracyMeters: roundedAccuracy,
     ...(coords.altitude !== null ? { altitudeMeters: coords.altitude } : {}),
     ...(coords.speed !== null && coords.speed >= 0
       ? { speedMps: coords.speed }
@@ -137,7 +267,7 @@ export async function captureCurrentBrowserLocation(): Promise<BrowserGpsCheckIn
       : {}),
     ...(batteryLevel !== undefined ? { batteryLevel } : {}),
     connectionType: detectConnectionType(),
-    provider: detectLocationProviderLabel(),
+    provider: detectLocationProviderLabel(roundedAccuracy),
     recordedAt: new Date(timestamp || Date.now()).toISOString(),
     foregroundPermissionGranted: true,
     backgroundPermissionGranted: false,
@@ -151,14 +281,14 @@ export async function reverseGeocodeCoordinates(
   longitude: number,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const key = `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+  const key = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
   const cached = geocodeCache.get(key);
   if (cached) {
     return cached;
   }
 
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&accept-language=pt`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1&accept-language=pt`;
     const response = await fetch(url, { signal });
     if (!response.ok) {
       return null;

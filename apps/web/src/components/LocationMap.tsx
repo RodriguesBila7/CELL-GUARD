@@ -5,14 +5,29 @@ import { buildExternalMapLinks } from '../utils/location-services';
 
 type MapLayerMode = 'osm' | 'satellite' | 'google';
 
+function buildTargetPinIcon(): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    html: `<div style="width:24px;height:24px;border-radius:9999px;background:#1d4ed8;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:6px;height:6px;border-radius:9999px;background:#ffffff;"></div></div>`,
+  });
+}
+
 export function LocationMap({
   latest,
   history,
   deviceLabel,
+  calibrationMode = false,
+  draftCoordinates = null,
+  onPickCoordinates,
 }: {
   latest: LocationPoint | null;
   history: LocationPoint[];
   deviceLabel?: string;
+  calibrationMode?: boolean;
+  draftCoordinates?: { latitude: number; longitude: number } | null;
+  onPickCoordinates?: (coords: { latitude: number; longitude: number }) => void;
 }) {
   const [mode, setMode] = useState<MapLayerMode>('osm');
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -20,8 +35,18 @@ export function LocationMap({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
 
+  const hasMapFocus = Boolean(latest || draftCoordinates || calibrationMode);
+  const focusLat = draftCoordinates?.latitude ?? latest?.latitude ?? -25.9692;
+  const focusLng = draftCoordinates?.longitude ?? latest?.longitude ?? 32.5732;
+
   useEffect(() => {
-    if (mode === 'google' || !containerRef.current) {
+    if (calibrationMode && mode === 'google') {
+      setMode('satellite');
+    }
+  }, [calibrationMode, mode]);
+
+  useEffect(() => {
+    if (mode === 'google' || !hasMapFocus || !containerRef.current) {
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -32,7 +57,7 @@ export function LocationMap({
     }
 
     if (!mapRef.current) {
-      const map = L.map(containerRef.current).setView([-25.9692, 32.5732], 12);
+      const map = L.map(containerRef.current).setView([focusLat, focusLng], 16);
       const group = L.layerGroup().addTo(map);
       mapRef.current = map;
       layerGroupRef.current = group;
@@ -59,7 +84,7 @@ export function LocationMap({
     }).addTo(map);
 
     map.invalidateSize();
-  }, [mode, latest]);
+  }, [mode, hasMapFocus, focusLat, focusLng]);
 
   useEffect(() => {
     return () => {
@@ -73,7 +98,26 @@ export function LocationMap({
   }, []);
 
   useEffect(() => {
-    if (mode === 'google') {
+    const map = mapRef.current;
+    if (!map || mode === 'google' || !calibrationMode || !onPickCoordinates) {
+      return;
+    }
+
+    const handleClick = (evt: L.LeafletMouseEvent) => {
+      onPickCoordinates({
+        latitude: Number(evt.latlng.lat.toFixed(6)),
+        longitude: Number(evt.latlng.lng.toFixed(6)),
+      });
+    };
+
+    map.on('click', handleClick);
+    return () => {
+      map.off('click', handleClick);
+    };
+  }, [calibrationMode, onPickCoordinates, mode]);
+
+  useEffect(() => {
+    if (mode === 'google' || !hasMapFocus) {
       return;
     }
 
@@ -84,11 +128,6 @@ export function LocationMap({
     }
 
     group.clearLayers();
-    if (!latest) {
-      return;
-    }
-
-    const coords: [number, number] = [latest.latitude, latest.longitude];
 
     if (history.length > 1) {
       const polylineCoords = history
@@ -98,34 +137,75 @@ export function LocationMap({
       L.polyline(polylineCoords, {
         color: '#1d4ed8',
         weight: 3,
-        opacity: 0.75,
+        opacity: 0.7,
       }).addTo(group);
     }
 
-    L.circle(coords, {
-      radius: Math.max(latest.accuracyMeters, 10),
-      color: '#1d4ed8',
-      fillColor: '#3b82f6',
-      fillOpacity: 0.16,
-      weight: 1,
-    }).addTo(group);
+    if (latest) {
+      const latestCoords: [number, number] = [latest.latitude, latest.longitude];
+      const ringColor =
+        latest.accuracyMeters <= 25
+          ? '#15803d'
+          : latest.accuracyMeters <= 80
+            ? '#1d4ed8'
+            : '#b45309';
 
-    L.circleMarker(coords, {
-      radius: 7,
-      color: '#0f172a',
-      fillColor: latest.isStale ? '#b45309' : '#15803d',
-      fillOpacity: 1,
-      weight: 2,
-    })
-      .bindPopup(
-        `<strong>${deviceLabel ?? 'Equipamento'}</strong><br/>Lat: ${latest.latitude.toFixed(6)}, Lng: ${latest.longitude.toFixed(6)}<br/>Precisão: ${latest.accuracyMeters} m · Provedor: ${latest.provider}`,
-      )
-      .addTo(group);
+      L.circle(latestCoords, {
+        radius: Math.max(latest.accuracyMeters, 8),
+        color: ringColor,
+        fillColor: ringColor,
+        fillOpacity: 0.14,
+        weight: 1.5,
+      }).addTo(group);
 
-    map.setView(coords, 16);
-  }, [latest, history, mode, deviceLabel]);
+      L.circleMarker(latestCoords, {
+        radius: 7,
+        color: '#0f172a',
+        fillColor: latest.isStale ? '#b45309' : '#15803d',
+        fillOpacity: 1,
+        weight: 2,
+      })
+        .bindPopup(
+          `<strong>${deviceLabel ?? 'Equipamento'}</strong><br/>Lat: ${latest.latitude.toFixed(6)}, Lng: ${latest.longitude.toFixed(6)}<br/>Precisão: ±${latest.accuracyMeters} m · ${latest.provider}${latest.notes ? `<br/>Nota: ${latest.notes}` : ''}`,
+        )
+        .addTo(group);
+    }
 
-  if (!latest) {
+    if (calibrationMode && onPickCoordinates) {
+      const markerCoords: [number, number] = [focusLat, focusLng];
+      const marker = L.marker(markerCoords, {
+        draggable: true,
+        icon: buildTargetPinIcon(),
+      }).addTo(group);
+
+      marker.bindTooltip(
+        'Arraste este pino ou clique no mapa para definir o local exacto',
+        { direction: 'top', offset: [0, -10] },
+      );
+
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        onPickCoordinates({
+          latitude: Number(pos.lat.toFixed(6)),
+          longitude: Number(pos.lng.toFixed(6)),
+        });
+      });
+    }
+
+    map.setView([focusLat, focusLng], calibrationMode ? 18 : 16);
+  }, [
+    latest,
+    history,
+    mode,
+    deviceLabel,
+    calibrationMode,
+    focusLat,
+    focusLng,
+    hasMapFocus,
+    onPickCoordinates,
+  ]);
+
+  if (!hasMapFocus) {
     return (
       <div
         className="mg-map-box"
@@ -139,15 +219,15 @@ export function LocationMap({
         }}
       >
         Nenhuma coordenada autorizada recebida ainda para este dispositivo.
-        Utilize &ldquo;Localizar Agora (GPS Real)&rdquo; ou envie via aplicação
-        móvel autorizada.
+        Utilize &ldquo;Localizar Agora (GPS Real)&rdquo; ou clique em
+        &ldquo;Novo Ponto / Calibrar&rdquo; para marcar a posição exacta no mapa.
       </div>
     );
   }
 
   const externalLinks = buildExternalMapLinks(
-    latest.latitude,
-    latest.longitude,
+    focusLat,
+    focusLng,
     deviceLabel ?? 'MobiGuard',
   );
 
@@ -175,6 +255,12 @@ export function LocationMap({
           <button
             type="button"
             className={`mg-seg-btn ${mode === 'google' ? 'active' : ''}`}
+            disabled={calibrationMode}
+            title={
+              calibrationMode
+                ? 'Conclua ou feche a calibração de pino para abrir Google Maps embed'
+                : undefined
+            }
             onClick={() => setMode('google')}
           >
             Google Maps
@@ -201,6 +287,15 @@ export function LocationMap({
         </div>
       </div>
 
+      {calibrationMode && mode !== 'google' && (
+        <div className="mg-alert mg-alert-info" style={{ marginBottom: 8 }}>
+          <strong>Modo Calibração Activo:</strong> clique em qualquer ponto do
+          mapa (recomendado <strong>Vista Satélite</strong>) ou arraste o pino
+          azul para ajustar o edifício/portão exacto ({focusLat.toFixed(6)},{' '}
+          {focusLng.toFixed(6)}).
+        </div>
+      )}
+
       {mode === 'google' ? (
         <iframe
           title="Google Maps — Posição do dispositivo"
@@ -211,7 +306,11 @@ export function LocationMap({
           referrerPolicy="no-referrer-when-downgrade"
         />
       ) : (
-        <div ref={containerRef} className="mg-map-box" />
+        <div
+          ref={containerRef}
+          className="mg-map-box"
+          style={calibrationMode ? { cursor: 'crosshair' } : undefined}
+        />
       )}
     </div>
   );

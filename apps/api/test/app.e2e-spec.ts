@@ -632,6 +632,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
         batteryLevel: input.batteryLevel,
         connectionType: input.connectionType,
         provider: input.provider,
+        notes: input.notes ?? null,
         recordedAt: input.recordedAt,
         receivedAt: new Date(),
       };
@@ -640,6 +641,40 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     },
     findLatestByDeviceId: async (deviceId: string) =>
       deviceLocationsStore.find((loc) => loc.deviceId === deviceId) ?? null,
+    findById: async (deviceId: string, locationId: string) =>
+      deviceLocationsStore.find(
+        (loc) => loc.deviceId === deviceId && loc.id === locationId,
+      ) ?? null,
+    updateLocation: async (
+      deviceId: string,
+      locationId: string,
+      updates: Partial<DeviceLocationEntity>,
+    ) => {
+      const existing = deviceLocationsStore.find(
+        (loc) => loc.deviceId === deviceId && loc.id === locationId,
+      );
+      if (!existing) return null;
+      Object.assign(existing, updates);
+      return existing;
+    },
+    deleteById: async (deviceId: string, locationId: string) => {
+      const idx = deviceLocationsStore.findIndex(
+        (loc) => loc.deviceId === deviceId && loc.id === locationId,
+      );
+      if (idx === -1) return false;
+      deviceLocationsStore.splice(idx, 1);
+      return true;
+    },
+    deleteAllByDeviceId: async (deviceId: string) => {
+      let removed = 0;
+      for (let i = deviceLocationsStore.length - 1; i >= 0; i -= 1) {
+        if (deviceLocationsStore[i].deviceId === deviceId) {
+          deviceLocationsStore.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
     findHistory: async (params: {
       deviceId: string;
       from?: Date;
@@ -1618,6 +1653,48 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .set('Authorization', `Bearer ${ownerA.ownerToken}`)
       .expect(200);
     expect(updatedHistoryRes.body.total).toBe(2);
+
+    // 6. Full Location CRUD: read single, calibrate/update, prevent cross-owner edit, delete single, clear
+    const pointId = checkInRes.body.id as string;
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/devices/${ownerA.deviceId}/locations/${pointId}`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${ownerA.deviceId}/locations/${pointId}`)
+      .set('Authorization', `Bearer ${ownerB.ownerToken}`)
+      .send({ latitude: -25.97, notes: 'Cross-owner tamper' })
+      .expect(403);
+
+    const calibratedRes = await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${ownerA.deviceId}/locations/${pointId}`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .send({
+        latitude: -25.9685,
+        longitude: 32.5749,
+        accuracyMeters: 5,
+        provider: 'manual-calibration',
+        notes: 'Portão principal calibrado no mapa',
+      })
+      .expect(200);
+    expect(calibratedRes.body.latitude).toBe(-25.9685);
+    expect(calibratedRes.body.accuracyMeters).toBe(5);
+    expect(calibratedRes.body.provider).toBe('manual-calibration');
+    expect(calibratedRes.body.notes).toBe('Portão principal calibrado no mapa');
+
+    const delSingleRes = await request(app.getHttpServer())
+      .delete(`/api/v1/devices/${ownerA.deviceId}/locations/${pointId}`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .expect(200);
+    expect(delSingleRes.body.deleted).toBe(true);
+
+    const clearRes = await request(app.getHttpServer())
+      .delete(`/api/v1/devices/${ownerA.deviceId}/locations`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .expect(200);
+    expect(clearRes.body.deletedCount).toBe(1);
   });
 
   it('handles Recovery Center theft reports, chronological reports, Subscriptions/Webhooks, and Audit RBAC', async () => {

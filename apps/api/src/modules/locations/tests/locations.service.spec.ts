@@ -61,6 +61,10 @@ describe('LocationsService', () => {
       findByClientEventId: jest.fn().mockResolvedValue(null),
       createLocation: jest.fn(),
       findLatestByDeviceId: jest.fn().mockResolvedValue(null),
+      findById: jest.fn().mockResolvedValue(null),
+      updateLocation: jest.fn(),
+      deleteById: jest.fn().mockResolvedValue(true),
+      deleteAllByDeviceId: jest.fn().mockResolvedValue(0),
       findHistory: jest.fn(),
       findPermissionStatusByDeviceId: jest.fn().mockResolvedValue(null),
       upsertPermissionStatus: jest.fn().mockResolvedValue({
@@ -245,6 +249,7 @@ describe('LocationsService', () => {
       batteryLevel: 76,
       connectionType: ConnectionType.WIFI,
       provider: 'apple-corelocation',
+      notes: null,
       recordedAt: now,
       receivedAt: now,
     } as DeviceLocationEntity);
@@ -285,11 +290,85 @@ describe('LocationsService', () => {
           longitude: 32.58,
           accuracyMeters: 15,
           connectionType: ConnectionType.WIFI,
-          provider: 'browser-gps',
-          recordedAt: new Date().toISOString(),
-        },
-        { ipAddress: '127.0.0.1', userAgent: 'jest' },
-      ),
-    ).rejects.toThrow(ForbiddenException);
+        provider: 'browser-gps',
+        recordedAt: new Date().toISOString(),
+      },
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    ),
+  ).rejects.toThrow(ForbiddenException);
+});
+
+  it('calibrates/updates and deletes location points with ownership enforcement and audit logging', async () => {
+    const now = new Date();
+    const existing = {
+      id: 'loc-1',
+      deviceId: 'device-1',
+      clientEventId: null,
+      latitude: -25.969,
+      longitude: 32.573,
+      accuracyMeters: 120,
+      altitudeMeters: null,
+      speedMps: null,
+      headingDegrees: null,
+      batteryLevel: 80,
+      connectionType: ConnectionType.WIFI,
+      provider: 'browser-network-triangulation',
+      notes: null,
+      recordedAt: now,
+      receivedAt: now,
+    } as DeviceLocationEntity;
+
+    locationsRepository.findById.mockResolvedValue(existing);
+    locationsRepository.updateLocation.mockResolvedValue({
+      ...existing,
+      latitude: -25.9685,
+      longitude: 32.5745,
+      accuracyMeters: 5,
+      provider: 'manual-calibration',
+      notes: 'Entrada exacta calibrada',
+    });
+
+    const updated = await locationsService.updateLocation(
+      owner,
+      'device-1',
+      'loc-1',
+      {
+        latitude: -25.9685,
+        longitude: 32.5745,
+        accuracyMeters: 5,
+        provider: 'manual-calibration',
+        notes: 'Entrada exacta calibrada',
+      },
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    );
+
+    expect(updated.accuracyMeters).toBe(5);
+    expect(updated.notes).toBe('Entrada exacta calibrada');
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DEVICE_LOCATION_UPDATED' }),
+    );
+
+    locationsRepository.deleteById.mockResolvedValue(true);
+    const delRes = await locationsService.deleteLocation(
+      owner,
+      'device-1',
+      'loc-1',
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    );
+    expect(delRes.deleted).toBe(true);
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DEVICE_LOCATION_DELETED' }),
+    );
+
+    locationsRepository.deleteAllByDeviceId.mockResolvedValue(2);
+    const clearRes = await locationsService.clearLocationHistory(
+      owner,
+      'device-1',
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    );
+    expect(clearRes.deletedCount).toBe(2);
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DEVICE_LOCATIONS_CLEARED' }),
+    );
   });
 });

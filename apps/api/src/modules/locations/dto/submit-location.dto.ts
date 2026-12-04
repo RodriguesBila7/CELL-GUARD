@@ -83,6 +83,15 @@ export class SubmitLocationDto {
   @MaxLength(64)
   clientEventId?: string;
 
+  @ApiPropertyOptional({
+    description: 'Optional operator or device calibration note',
+    example: 'Recepção / Entrada principal',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(280)
+  notes?: string;
+
   @ApiPropertyOptional({ default: true })
   @IsOptional()
   @IsBoolean()

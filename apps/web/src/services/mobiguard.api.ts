@@ -104,6 +104,7 @@ export interface LocationPoint {
   batteryLevel: number | null;
   connectionType: ConnectionType;
   provider: string;
+  notes?: string | null;
   recordedAt: string;
   receivedAt: string;
   ageSeconds: number;
@@ -387,6 +388,7 @@ export const mobiguardApi = {
       batteryLevel?: number;
       connectionType?: ConnectionType;
       provider?: string;
+      notes?: string;
       recordedAt: string;
       foregroundPermissionGranted?: boolean;
       backgroundPermissionGranted?: boolean;
@@ -395,6 +397,57 @@ export const mobiguardApi = {
     apiRequest<LocationPoint>(`/devices/${deviceId}/locations/check-in`, {
       method: 'POST',
       body: payload,
+    }),
+
+  createDeviceLocation: (
+    deviceId: string,
+    payload: {
+      latitude: number;
+      longitude: number;
+      accuracyMeters: number;
+      altitudeMeters?: number;
+      connectionType?: ConnectionType;
+      provider?: string;
+      notes?: string;
+      recordedAt: string;
+    },
+  ) =>
+    apiRequest<LocationPoint>(`/devices/${deviceId}/locations`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getDeviceLocationById: (deviceId: string, locationId: string) =>
+    apiRequest<LocationPoint>(`/devices/${deviceId}/locations/${locationId}`),
+
+  updateDeviceLocation: (
+    deviceId: string,
+    locationId: string,
+    payload: {
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+      altitudeMeters?: number | null;
+      connectionType?: ConnectionType;
+      provider?: string;
+      notes?: string | null;
+      recordedAt?: string;
+    },
+  ) =>
+    apiRequest<LocationPoint>(`/devices/${deviceId}/locations/${locationId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+
+  deleteDeviceLocation: (deviceId: string, locationId: string) =>
+    apiRequest<{ deleted: boolean; locationId: string }>(
+      `/devices/${deviceId}/locations/${locationId}`,
+      { method: 'DELETE' },
+    ),
+
+  clearDeviceLocationHistory: (deviceId: string) =>
+    apiRequest<{ deletedCount: number }>(`/devices/${deviceId}/locations`, {
+      method: 'DELETE',
     }),
 
   reportTheft: (payload: {

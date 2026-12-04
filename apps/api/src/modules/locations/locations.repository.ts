@@ -17,6 +17,7 @@ export interface CreateLocationInput {
   batteryLevel: number | null;
   connectionType: ConnectionType;
   provider: string;
+  notes: string | null;
   recordedAt: Date;
 }
 
@@ -84,6 +85,50 @@ export class LocationsRepository {
       take: params.limit,
     });
     return { items, total };
+  }
+
+  findById(
+    deviceId: string,
+    locationId: string,
+  ): Promise<DeviceLocationEntity | null> {
+    return this.locationRepo.findOne({
+      where: { id: locationId, deviceId },
+    });
+  }
+
+  async updateLocation(
+    deviceId: string,
+    locationId: string,
+    updates: Partial<
+      Pick<
+        DeviceLocationEntity,
+        | 'latitude'
+        | 'longitude'
+        | 'accuracyMeters'
+        | 'altitudeMeters'
+        | 'connectionType'
+        | 'provider'
+        | 'notes'
+        | 'recordedAt'
+      >
+    >,
+  ): Promise<DeviceLocationEntity | null> {
+    const existing = await this.findById(deviceId, locationId);
+    if (!existing) {
+      return null;
+    }
+    Object.assign(existing, updates);
+    return this.locationRepo.save(existing);
+  }
+
+  async deleteById(deviceId: string, locationId: string): Promise<boolean> {
+    const result = await this.locationRepo.delete({ id: locationId, deviceId });
+    return (result.affected ?? 0) > 0;
+  }
+
+  async deleteAllByDeviceId(deviceId: string): Promise<number> {
+    const result = await this.locationRepo.delete({ deviceId });
+    return result.affected ?? 0;
   }
 
   findPermissionStatusByDeviceId(
