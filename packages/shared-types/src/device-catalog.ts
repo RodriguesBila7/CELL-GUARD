@@ -1,4 +1,4 @@
-import { DevicePlatform } from './index';
+import { DevicePlatform } from './platforms';
 
 export type NetworkGeneration = '4G' | '5G';
 

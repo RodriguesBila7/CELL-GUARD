@@ -41,10 +41,7 @@ export enum EnrollmentStatus {
   REVOKED = 'REVOKED',
 }
 
-export enum DevicePlatform {
-  ANDROID = 'ANDROID',
-  IOS = 'IOS',
-}
+export { DevicePlatform } from './platforms';
 
 export enum DeviceIdentifierType {
   IMEI = 'IMEI',
