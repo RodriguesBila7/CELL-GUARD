@@ -90,11 +90,11 @@ function HardwareIdentifierFields({
 
       <div className="mg-field">
         <label className="mg-label">
-          Número de série original ({spec.brandLabel})
+          Número de série / S/N original ({spec.brandLabel})
         </label>
         <input
           className="mg-input"
-          maxLength={32}
+          maxLength={40}
           value={serialNumber}
           onChange={(e) => onSerialChange(e.target.value.toUpperCase())}
           placeholder={spec.serialPlaceholder}
