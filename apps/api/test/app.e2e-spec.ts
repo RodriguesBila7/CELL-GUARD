@@ -1366,6 +1366,21 @@ describe('MobiGuard API Full Platform (e2e)', () => {
         }),
       ]),
     );
+
+    // Update serial with slash format (e.g. Xiaomi/Redmi SKU/Serial format)
+    const slashSerialRes = await request(app.getHttpServer())
+      .patch(`/api/v1/devices/${iosRes.body.id}`)
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({ serialNumber: '48291/K8MP231733' })
+      .expect(200);
+    expect(slashSerialRes.body.identifiers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          identifierType: 'SERIAL_NUMBER',
+          maskedValue: '************1733',
+        }),
+      ]),
+    );
   });
 
   it('ingests authenticated GPS coordinates, handles permission status, enforces ownership, and pushes real-time WebSocket updates', async () => {

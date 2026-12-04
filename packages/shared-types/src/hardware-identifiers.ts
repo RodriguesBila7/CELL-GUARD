@@ -84,31 +84,31 @@ const BRAND_SPECS: Record<string, Omit<HardwareIdentifierSpec, 'platform'>> = {
     brandLabel: 'Redmi / Xiaomi',
     imeiPrefixHint: 'TAC comum Redmi/Xiaomi: 86... (15 dígitos GSMA)',
     imeiPlaceholder: 'Formato 15 dígitos: 86XXXXXXXXXXXXX (*#06#)',
-    serialLengthLabel: '12 a 16 caracteres reais (dígitos/letras de fábrica)',
-    serialPlaceholder: 'Formato Redmi (12-16 car.): 86XXXXXX / 48XXXXXXXXXX',
-    serialRegex: /^(?=.*\d)[A-Z0-9]{10,16}$/,
+    serialLengthLabel: '10 a 18 caracteres reais (aceita formato XXXXX/XXXXXXXXXX)',
+    serialPlaceholder: 'Formato Redmi: 52XXX/W4NMXXXXXX ou 12-16 car.',
+    serialRegex: /^(?=.*\d)[A-Z0-9]{10,18}$/,
     lookupInstructions:
-      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado para copiar o IMEI real (15 dígitos) e N.º de Série.',
+      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado (ou etiqueta da caixa SN: XXXXX/XXXXXXXXXX).',
   },
   xiaomi: {
     brandLabel: 'Xiaomi',
     imeiPrefixHint: 'TAC comum Xiaomi: 86... (15 dígitos GSMA)',
     imeiPlaceholder: 'Formato 15 dígitos: 86XXXXXXXXXXXXX (*#06#)',
-    serialLengthLabel: '12 a 16 caracteres reais de fábrica',
-    serialPlaceholder: 'Formato Xiaomi (12-16 car.): 86XXXXXX / 48XXXXXXXXXX',
-    serialRegex: /^(?=.*\d)[A-Z0-9]{10,16}$/,
+    serialLengthLabel: '10 a 18 caracteres reais (aceita formato XXXXX/XXXXXXXXXX)',
+    serialPlaceholder: 'Formato Xiaomi: XXXXX/XXXXXXXXXX ou 12-16 car.',
+    serialRegex: /^(?=.*\d)[A-Z0-9]{10,18}$/,
     lookupInstructions:
-      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado.',
+      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado (ou etiqueta da caixa SN).',
   },
   poco: {
     brandLabel: 'POCO (Xiaomi)',
     imeiPrefixHint: 'TAC comum POCO: 86... (15 dígitos GSMA)',
     imeiPlaceholder: 'Formato 15 dígitos: 86XXXXXXXXXXXXX (*#06#)',
-    serialLengthLabel: '12 a 16 caracteres reais de fábrica',
-    serialPlaceholder: 'Formato POCO (12-16 car.): 86XXXXXX / 48XXXXXXXXXX',
-    serialRegex: /^(?=.*\d)[A-Z0-9]{10,16}$/,
+    serialLengthLabel: '10 a 18 caracteres reais (aceita formato XXXXX/XXXXXXXXXX)',
+    serialPlaceholder: 'Formato POCO: XXXXX/XXXXXXXXXX ou 12-16 car.',
+    serialRegex: /^(?=.*\d)[A-Z0-9]{10,18}$/,
     lookupInstructions:
-      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado.',
+      'Marque *#06# ou abra Definições → Sobre o telefone → Todas as especificações → Estado (ou etiqueta da caixa SN).',
   },
   huawei: {
     brandLabel: 'Huawei',
@@ -397,19 +397,24 @@ export function validateRealSerialNumber(
   }
 
   const normalized = trimmedUpper.replace(/\s+/g, '');
-  if (!/^[A-Z0-9_-]{8,32}$/.test(normalized)) {
+  if (
+    !/^[A-Z0-9/_-]{8,32}$/.test(normalized) ||
+    normalized.startsWith('/') ||
+    normalized.endsWith('/') ||
+    normalized.includes('//')
+  ) {
     return {
       isEmpty: false,
       valid: false,
       normalized: null,
       matchesBrandPattern: false,
       error:
-        'Número de série inválido. Um número de série original de telemóvel tem entre 8 e 32 caracteres alfanuméricos reais.',
+        'Número de série inválido. Um número de série original de telemóvel tem entre 8 e 32 caracteres alfanuméricos reais (ex.: 12345/AB67890123).',
       brandNote: null,
     };
   }
 
-  const alnumOnly = normalized.replace(/[-_]/g, '');
+  const alnumOnly = normalized.replace(/[-_/]/g, '');
   if (
     alnumOnly.length < 8 ||
     !/\d/.test(alnumOnly) ||

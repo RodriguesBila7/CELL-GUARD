@@ -56,6 +56,13 @@ describe('IdentifierCryptoService', () => {
         brand: 'Redmi',
       }),
     ).toBe('482910538294');
+
+    expect(
+      service.normalizeSerialNumber('48291/K8MP231733', {
+        platform: DevicePlatform.ANDROID,
+        brand: 'Redmi',
+      }),
+    ).toBe('48291/K8MP231733');
   });
 
   it('returns null when IMEI is omitted or RESTRICTED on modern Android', () => {
@@ -87,6 +94,12 @@ describe('IdentifierCryptoService', () => {
       BadRequestException,
     );
     expect(() => service.normalizeSerialNumber('ABC123')).toThrow(
+      BadRequestException,
+    );
+    expect(() => service.normalizeSerialNumber('/W4NM231733')).toThrow(
+      BadRequestException,
+    );
+    expect(() => service.normalizeSerialNumber('48291//K8MP231733')).toThrow(
       BadRequestException,
     );
   });
