@@ -229,4 +229,67 @@ describe('LocationsService', () => {
     );
     expect(locationsGateway.emitPermissionChanged).toHaveBeenCalledTimes(1);
   });
+
+  it('allows authenticated device owner web/iOS GPS check-in and records audit event', async () => {
+    const now = new Date();
+    locationsRepository.createLocation.mockResolvedValue({
+      id: 'loc-checkin-1',
+      deviceId: 'device-1',
+      clientEventId: null,
+      latitude: -25.965,
+      longitude: 32.58,
+      accuracyMeters: 15,
+      altitudeMeters: null,
+      speedMps: null,
+      headingDegrees: null,
+      batteryLevel: 76,
+      connectionType: ConnectionType.WIFI,
+      provider: 'apple-corelocation',
+      recordedAt: now,
+      receivedAt: now,
+    } as DeviceLocationEntity);
+
+    const point = await locationsService.checkInLocation(
+      owner,
+      'device-1',
+      {
+        latitude: -25.965,
+        longitude: 32.58,
+        accuracyMeters: 15,
+        batteryLevel: 76,
+        connectionType: ConnectionType.WIFI,
+        provider: 'apple-corelocation',
+        recordedAt: now.toISOString(),
+      },
+      { ipAddress: '127.0.0.1', userAgent: 'Mozilla/5.0' },
+    );
+
+    expect(point.provider).toBe('apple-corelocation');
+    expect(auditService.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'DEVICE_WEB_GPS_CHECKIN' }),
+    );
+  });
+
+  it('forbids web GPS check-in from a non-owner account', async () => {
+    await expect(
+      locationsService.checkInLocation(
+        {
+          sub: 'other-user',
+          phoneNumber: '+258840000000',
+          role: UserRole.OWNER,
+          status: UserStatus.ACTIVE,
+        },
+        'device-1',
+        {
+          latitude: -25.965,
+          longitude: 32.58,
+          accuracyMeters: 15,
+          connectionType: ConnectionType.WIFI,
+          provider: 'browser-gps',
+          recordedAt: new Date().toISOString(),
+        },
+        { ipAddress: '127.0.0.1', userAgent: 'jest' },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
 });

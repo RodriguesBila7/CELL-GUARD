@@ -334,6 +334,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       model: string;
       platform: DevicePlatform;
       osVersion: string | null;
+      networkGeneration?: string | null;
       appVersion: string | null;
       businessStatus: DeviceBusinessStatus;
       connectivityStatus: DeviceConnectivityStatus;
@@ -352,6 +353,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
         model: input.model,
         platform: input.platform,
         osVersion: input.osVersion,
+        networkGeneration: input.networkGeneration ?? null,
         appVersion: input.appVersion,
         businessStatus: input.businessStatus,
         connectivityStatus: input.connectivityStatus,
@@ -1185,6 +1187,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     expect(deviceCode.startsWith('MG-')).toBe(true);
     expect(regRes.body.businessStatus).toBe(DeviceBusinessStatus.ACTIVE);
     expect(regRes.body.connectivityStatus).toBe(DeviceConnectivityStatus.OFFLINE);
+    expect(regRes.body.networkGeneration).toBe('5G');
     expect(regRes.body.identifiers[0].maskedValue).toBe('***********7518');
     expect(regRes.body.activeKey.keyVersion).toBe(1);
 
@@ -1298,6 +1301,21 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       })
       .expect(201);
     expect(transferRes.body.ownerUserId).not.toBe(regRes.body.ownerUserId);
+
+    // 9. Register an Apple iOS device (Owner A freed its slot after unlinking)
+    const iosRes = await request(app.getHttpServer())
+      .post('/api/v1/devices')
+      .set('Authorization', `Bearer ${ownerAToken}`)
+      .send({
+        brand: 'Apple',
+        model: 'iPhone 15',
+        platform: DevicePlatform.IOS,
+        osVersion: 'iOS 17',
+        trackingConsent: true,
+      })
+      .expect(201);
+    expect(iosRes.body.platform).toBe(DevicePlatform.IOS);
+    expect(iosRes.body.networkGeneration).toBe('5G');
   });
 
   it('ingests authenticated GPS coordinates, handles permission status, enforces ownership, and pushes real-time WebSocket updates', async () => {
@@ -1496,11 +1514,45 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     expect(statusRes.body.gpsEnabled).toBe(false);
     expect(statusRes.body.backgroundPermissionGranted).toBe(false);
 
-    // Cross-owner query blocked
+    // Cross-owner query and check-in blocked
     await request(app.getHttpServer())
       .get(`/api/v1/devices/${ownerA.deviceId}/locations/latest`)
       .set('Authorization', `Bearer ${ownerB.ownerToken}`)
       .expect(403);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/devices/${ownerA.deviceId}/locations/check-in`)
+      .set('Authorization', `Bearer ${ownerB.ownerToken}`)
+      .send({
+        latitude: -25.9689,
+        longitude: 32.5741,
+        accuracyMeters: 12,
+        connectionType: ConnectionType.WIFI,
+        recordedAt: new Date().toISOString(),
+      })
+      .expect(403);
+
+    // 5. Authorized owner GPS check-in (e.g. Web console / Find portal flow)
+    const checkInRes = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${ownerA.deviceId}/locations/check-in`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .send({
+        latitude: -25.9689,
+        longitude: 32.5741,
+        accuracyMeters: 12,
+        connectionType: ConnectionType.WIFI,
+        recordedAt: new Date().toISOString(),
+        clientEventId: randomUUID(),
+      })
+      .expect(201);
+    expect(checkInRes.body.latitude).toBe(-25.9689);
+    expect(checkInRes.body.longitude).toBe(32.5741);
+
+    const updatedHistoryRes = await request(app.getHttpServer())
+      .get(`/api/v1/devices/${ownerA.deviceId}/locations/history`)
+      .set('Authorization', `Bearer ${ownerA.ownerToken}`)
+      .expect(200);
+    expect(updatedHistoryRes.body.total).toBe(2);
   });
 
   it('handles Recovery Center theft reports, chronological reports, Subscriptions/Webhooks, and Audit RBAC', async () => {

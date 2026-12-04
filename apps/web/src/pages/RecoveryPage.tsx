@@ -7,6 +7,10 @@ import {
   RecoveryCaseRecord,
   RecoveryChronologicalReport,
 } from '../services/mobiguard.api';
+import {
+  buildExternalMapLinks,
+  PLATFORM_LOCATOR_SERVICES,
+} from '../utils/location-services';
 
 export function RecoveryPage() {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -268,11 +272,34 @@ export function RecoveryPage() {
           <h2 className="mg-panel-title">
             Relatório Cronológico — {report.case.caseNumber}
           </h2>
-          <div style={{ fontSize: 13, marginBottom: 10 }}>
-            <strong>Gerado em:</strong>{' '}
-            {new Date(report.generatedAt).toLocaleString()} ·{' '}
-            <strong>Equipamento:</strong> {report.device?.brand}{' '}
-            {report.device?.model} ({report.device?.deviceCode})
+          <div
+            className="mg-toolbar"
+            style={{ justifyContent: 'space-between', marginBottom: 10 }}
+          >
+            <div style={{ fontSize: 13 }}>
+              <strong>Gerado em:</strong>{' '}
+              {new Date(report.generatedAt).toLocaleString()} ·{' '}
+              <strong>Equipamento:</strong> {report.device?.brand}{' '}
+              {report.device?.model} ({report.device?.deviceCode})
+            </div>
+            <div className="mg-toolbar">
+              <a
+                href={PLATFORM_LOCATOR_SERVICES.googleFindDeviceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mg-btn mg-btn-secondary"
+              >
+                Google Find Hub
+              </a>
+              <a
+                href={PLATFORM_LOCATOR_SERVICES.appleFindMyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mg-btn mg-btn-secondary"
+              >
+                iCloud Buscar
+              </a>
+            </div>
           </div>
           <div className="mg-table-wrap">
             <table className="mg-table">
@@ -284,16 +311,39 @@ export function RecoveryPage() {
                 </tr>
               </thead>
               <tbody>
-                {report.authorizedLocations.map((loc, idx) => (
-                  <tr key={`loc-${idx}`}>
-                    <td>{new Date(loc.recordedAt).toLocaleString()}</td>
-                    <td>LOCATION_FIX</td>
-                    <td>
-                      {loc.latitude.toFixed(5)}, {loc.longitude.toFixed(5)} (±
-                      {loc.accuracyMeters}m, {loc.connectionType})
-                    </td>
-                  </tr>
-                ))}
+                {report.authorizedLocations.map((loc, idx) => {
+                  const mapLinks = buildExternalMapLinks(
+                    loc.latitude,
+                    loc.longitude,
+                    report.device?.deviceCode ?? 'MobiGuard',
+                  );
+                  return (
+                    <tr key={`loc-${idx}`}>
+                      <td>{new Date(loc.recordedAt).toLocaleString()}</td>
+                      <td>LOCATION_FIX</td>
+                      <td>
+                        {loc.latitude.toFixed(5)}, {loc.longitude.toFixed(5)} (±
+                        {loc.accuracyMeters}m, {loc.connectionType}){' '}
+                        <a
+                          href={mapLinks.googleMapsPinUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ marginLeft: 8 }}
+                        >
+                          Google Maps
+                        </a>{' '}
+                        ·{' '}
+                        <a
+                          href={mapLinks.appleMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Apple Maps
+                        </a>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {report.eventsTimeline.map((evt, idx) => (
                   <tr key={`evt-${idx}`}>
                     <td>{new Date(evt.createdAt).toLocaleString()}</td>

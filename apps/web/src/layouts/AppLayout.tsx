@@ -138,11 +138,11 @@ export function AppLayout({
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
-              className={`mg-badge ${wsConnected ? 'mg-badge-green' : 'mg-badge-neutral'}`}
+              className={`mg-badge ${wsConnected ? 'mg-badge-green' : 'mg-badge-blue'}`}
             >
-              {wsConnected ? 'Tempo real activo' : 'Tempo real offline'}
+              {wsConnected ? 'Tempo real WebSocket' : 'API Activa (Sync HTTP)'}
             </span>
-            <span className="mg-badge mg-badge-blue">{user?.role}</span>
+            <span className="mg-badge mg-badge-neutral">{user?.role}</span>
           </div>
         </header>
         <main className="mg-content">{children}</main>

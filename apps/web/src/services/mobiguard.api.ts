@@ -53,6 +53,7 @@ export interface DeviceRecord {
   model: string;
   platform: DevicePlatform;
   osVersion: string | null;
+  networkGeneration: string | null;
   appVersion: string | null;
   businessStatus: DeviceBusinessStatus;
   connectivityStatus: DeviceConnectivityStatus;
@@ -330,8 +331,10 @@ export const mobiguardApi = {
   registerDevice: (payload: {
     brand: string;
     model: string;
+    platform?: DevicePlatform;
     nickname?: string;
     osVersion?: string;
+    networkGeneration?: string;
     trackingConsent: boolean;
     imei?: string;
     serialNumber?: string;
@@ -369,6 +372,28 @@ export const mobiguardApi = {
 
   getLocationStatus: (deviceId: string) =>
     apiRequest<LocationStatusResponse>(`/devices/${deviceId}/location-status`),
+
+  checkInDeviceLocation: (
+    deviceId: string,
+    payload: {
+      latitude: number;
+      longitude: number;
+      accuracyMeters: number;
+      altitudeMeters?: number;
+      speedMps?: number;
+      headingDegrees?: number;
+      batteryLevel?: number;
+      connectionType?: ConnectionType;
+      provider?: string;
+      recordedAt: string;
+      foregroundPermissionGranted?: boolean;
+      backgroundPermissionGranted?: boolean;
+    },
+  ) =>
+    apiRequest<LocationPoint>(`/devices/${deviceId}/locations/check-in`, {
+      method: 'POST',
+      body: payload,
+    }),
 
   reportTheft: (payload: {
     deviceId: string;

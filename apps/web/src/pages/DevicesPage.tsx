@@ -1,5 +1,15 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { DeviceBusinessStatus } from '@mobiguard/shared-types';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  DEVICE_CATALOG,
+  DeviceBusinessStatus,
+  DevicePlatform,
+  findCatalogModel,
+  getCatalogBrands,
+  getCatalogModels,
+  getOsVersionsForSelection,
+  getPlatformServiceSummary,
+  NetworkGeneration,
+} from '@mobiguard/shared-types';
 import { StatusBadge } from '../components/StatusBadge';
 import { NavSection } from '../layouts/AppLayout';
 import {
@@ -7,6 +17,21 @@ import {
   DeviceRecord,
   mobiguardApi,
 } from '../services/mobiguard.api';
+import {
+  captureCurrentBrowserLocation,
+  PLATFORM_LOCATOR_SERVICES,
+} from '../utils/location-services';
+
+const CUSTOM_OPTION = '__CUSTOM__';
+
+interface QuickSearchMatch {
+  platform: DevicePlatform;
+  brand: string;
+  model: string;
+  network: NetworkGeneration;
+  year: number;
+  defaultOs: string;
+}
 
 export function DevicesPage({
   onSelectDevice,
@@ -18,16 +43,198 @@ export function DevicesPage({
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [events, setEvents] = useState<DeviceEventRecord[]>([]);
   const [eventsDeviceCode, setEventsDeviceCode] = useState<string | null>(null);
-  const [brand, setBrand] = useState('');
-  const [model, setModel] = useState('');
+
+  const [platform, setPlatform] = useState<DevicePlatform>(
+    DevicePlatform.ANDROID,
+  );
+  const [networkFilter, setNetworkFilter] = useState<'ALL' | NetworkGeneration>(
+    'ALL',
+  );
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [selectedBrand, setSelectedBrand] = useState('Redmi');
+  const [customBrand, setCustomBrand] = useState('');
+  const [selectedModel, setSelectedModel] = useState('Redmi Note 14 Pro+ 5G');
+  const [customModel, setCustomModel] = useState('');
+  const [customNetwork, setCustomNetwork] = useState<'4G' | '5G'>('5G');
+
+  const [selectedOs, setSelectedOs] = useState('Android 14');
+  const [customOs, setCustomOs] = useState('');
+
   const [nickname, setNickname] = useState('');
-  const [osVersion, setOsVersion] = useState('Android 14');
   const [imei, setImei] = useState('');
   const [serialNumber, setSerialNumber] = useState('');
   const [trackingConsent, setTrackingConsent] = useState(true);
+
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [locatingDeviceId, setLocatingDeviceId] = useState<string | null>(null);
+
+  const availableBrands = useMemo(() => getCatalogBrands(platform), [platform]);
+
+  const effectiveBrand =
+    selectedBrand === CUSTOM_OPTION ? customBrand.trim() : selectedBrand;
+
+  const availableModels = useMemo(() => {
+    if (selectedBrand === CUSTOM_OPTION) {
+      return [];
+    }
+    return getCatalogModels(platform, selectedBrand, networkFilter);
+  }, [platform, selectedBrand, networkFilter]);
+
+  const effectiveModel =
+    selectedBrand === CUSTOM_OPTION || selectedModel === CUSTOM_OPTION
+      ? customModel.trim()
+      : selectedModel;
+
+  const catalogMatch = useMemo(() => {
+    if (!effectiveBrand || !effectiveModel) {
+      return null;
+    }
+    return findCatalogModel(platform, effectiveBrand, effectiveModel);
+  }, [platform, effectiveBrand, effectiveModel]);
+
+  const osSelection = useMemo(
+    () => getOsVersionsForSelection(platform, effectiveBrand, effectiveModel),
+    [platform, effectiveBrand, effectiveModel],
+  );
+
+  const effectiveOsVersion =
+    selectedOs === CUSTOM_OPTION ? customOs.trim() : selectedOs;
+
+  const effectiveNetwork = catalogMatch?.network ?? customNetwork;
+
+  const quickSearchMatches = useMemo<QuickSearchMatch[]>(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q.length < 2) {
+      return [];
+    }
+
+    const matches: QuickSearchMatch[] = [];
+    for (const brandEntry of DEVICE_CATALOG) {
+      if (brandEntry.platform !== platform) {
+        continue;
+      }
+      for (const item of brandEntry.models) {
+        if (networkFilter !== 'ALL' && item.network !== networkFilter) {
+          continue;
+        }
+        const haystack = `${brandEntry.brand} ${item.name} ${item.network}`.toLowerCase();
+        if (haystack.includes(q)) {
+          matches.push({
+            platform: brandEntry.platform,
+            brand: brandEntry.brand,
+            model: item.name,
+            network: item.network,
+            year: item.year,
+            defaultOs: item.defaultOs,
+          });
+        }
+        if (matches.length >= 8) {
+          return matches;
+        }
+      }
+    }
+    return matches;
+  }, [searchQuery, platform, networkFilter]);
+
+  const platformSummary = useMemo(
+    () => getPlatformServiceSummary(platform),
+    [platform],
+  );
+
+  const applyPlatformChange = (nextPlatform: DevicePlatform) => {
+    setPlatform(nextPlatform);
+    setSearchQuery('');
+    const brands = getCatalogBrands(nextPlatform);
+    const defaultBrand =
+      nextPlatform === DevicePlatform.ANDROID && brands.includes('Redmi')
+        ? 'Redmi'
+        : brands[0] ?? CUSTOM_OPTION;
+    setSelectedBrand(defaultBrand);
+
+    if (defaultBrand !== CUSTOM_OPTION) {
+      const models = getCatalogModels(nextPlatform, defaultBrand, networkFilter);
+      const firstModel = models[0] ?? getCatalogModels(nextPlatform, defaultBrand)[0];
+      if (firstModel) {
+        setSelectedModel(firstModel.name);
+        setSelectedOs(firstModel.defaultOs);
+        setCustomNetwork(firstModel.network);
+      } else {
+        setSelectedModel(CUSTOM_OPTION);
+        const fallbackOs = getOsVersionsForSelection(nextPlatform, defaultBrand, '');
+        setSelectedOs(fallbackOs.defaultOs);
+      }
+    } else {
+      setSelectedModel(CUSTOM_OPTION);
+    }
+  };
+
+  const applyBrandChange = (nextBrand: string) => {
+    setSelectedBrand(nextBrand);
+    if (nextBrand === CUSTOM_OPTION) {
+      setSelectedModel(CUSTOM_OPTION);
+      const osDefaults = getOsVersionsForSelection(platform, '', '');
+      setSelectedOs(osDefaults.defaultOs);
+      return;
+    }
+
+    const models = getCatalogModels(platform, nextBrand, networkFilter);
+    const fallbackModels =
+      models.length > 0 ? models : getCatalogModels(platform, nextBrand, 'ALL');
+    if (models.length === 0 && networkFilter !== 'ALL') {
+      setNetworkFilter('ALL');
+    }
+
+    const first = fallbackModels[0];
+    if (first) {
+      setSelectedModel(first.name);
+      setSelectedOs(first.defaultOs);
+      setCustomNetwork(first.network);
+    } else {
+      setSelectedModel(CUSTOM_OPTION);
+    }
+  };
+
+  const applyModelChange = (nextModel: string) => {
+    setSelectedModel(nextModel);
+    if (nextModel === CUSTOM_OPTION) {
+      const osDefaults = getOsVersionsForSelection(platform, effectiveBrand, '');
+      setSelectedOs(osDefaults.defaultOs);
+      return;
+    }
+
+    const found = findCatalogModel(platform, effectiveBrand, nextModel);
+    if (found) {
+      setSelectedOs(found.defaultOs);
+      setCustomNetwork(found.network);
+    }
+  };
+
+  const applyNetworkFilterChange = (nextFilter: 'ALL' | NetworkGeneration) => {
+    setNetworkFilter(nextFilter);
+    if (selectedBrand === CUSTOM_OPTION) {
+      return;
+    }
+    const models = getCatalogModels(platform, selectedBrand, nextFilter);
+    if (models.length > 0 && !models.some((m) => m.name === selectedModel)) {
+      setSelectedModel(models[0].name);
+      setSelectedOs(models[0].defaultOs);
+      setCustomNetwork(models[0].network);
+    } else if (models.length === 0) {
+      setSelectedModel(CUSTOM_OPTION);
+    }
+  };
+
+  const handleQuickPick = (match: QuickSearchMatch) => {
+    setPlatform(match.platform);
+    setSelectedBrand(match.brand);
+    setSelectedModel(match.model);
+    setSelectedOs(match.defaultOs);
+    setCustomNetwork(match.network);
+    setSearchQuery('');
+  };
 
   const loadDevices = useCallback(async () => {
     try {
@@ -48,24 +255,31 @@ export function DevicesPage({
     e.preventDefault();
     setError(null);
     setInfo(null);
-    setBusy(true);
 
+    if (!effectiveBrand || !effectiveModel) {
+      setError('Seleccione ou introduza a marca e o modelo do equipamento.');
+      return;
+    }
+
+    setBusy(true);
     try {
       const created = await mobiguardApi.registerDevice({
-        brand,
-        model,
+        platform,
+        brand: effectiveBrand,
+        model: effectiveModel,
+        networkGeneration: effectiveNetwork,
         ...(nickname.trim() ? { nickname: nickname.trim() } : {}),
-        ...(osVersion.trim() ? { osVersion: osVersion.trim() } : {}),
+        ...(effectiveOsVersion ? { osVersion: effectiveOsVersion } : {}),
         trackingConsent,
         ...(imei.trim() ? { imei: imei.trim() } : {}),
         ...(serialNumber.trim() ? { serialNumber: serialNumber.trim() } : {}),
       });
-      setBrand('');
-      setModel('');
       setNickname('');
       setImei('');
       setSerialNumber('');
-      setInfo(`Dispositivo ${created.deviceCode} registado com sucesso.`);
+      setInfo(
+        `Equipamento ${created.deviceCode} (${created.brand} ${created.model} · ${created.platform} ${created.networkGeneration ?? effectiveNetwork}) registado com sucesso.`,
+      );
       await loadDevices();
     } catch (err) {
       setError(
@@ -73,6 +287,33 @@ export function DevicesPage({
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleQuickLocate = async (device: DeviceRecord) => {
+    setError(null);
+    setInfo(null);
+    if (!device.trackingConsent) {
+      setError(
+        'Este equipamento requer consentimento explícito de localização antes de enviar coordenadas.',
+      );
+      return;
+    }
+
+    setLocatingDeviceId(device.id);
+    try {
+      const gpsPayload = await captureCurrentBrowserLocation();
+      const saved = await mobiguardApi.checkInDeviceLocation(device.id, gpsPayload);
+      setInfo(
+        `Localização GPS real registada para ${device.deviceCode}: ${saved.latitude.toFixed(5)}, ${saved.longitude.toFixed(5)} (±${saved.accuracyMeters} m · ${saved.provider}).`,
+      );
+      await loadDevices();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Falha ao obter localização GPS.',
+      );
+    } finally {
+      setLocatingDeviceId(null);
     }
   };
 
@@ -86,7 +327,9 @@ export function DevicesPage({
       });
       await loadDevices();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao actualizar protecção.');
+      setError(
+        err instanceof Error ? err.message : 'Erro ao actualizar protecção.',
+      );
     }
   };
 
@@ -114,14 +357,36 @@ export function DevicesPage({
     }
   };
 
+  const osLabel =
+    platform === DevicePlatform.IOS ? 'Versão iOS / iPadOS' : 'Versão Android';
+
   return (
     <div>
       <div className="mg-page-header">
         <div>
           <h1 className="mg-page-title">Dispositivos</h1>
           <p className="mg-page-subtitle">
-            Registo, identidade criptográfica, estado de negócio e conectividade
+            Registo 4G/5G multi-marca (Android &amp; iOS), serviços Google
+            Maps / Find My e identidade criptográfica
           </p>
+        </div>
+        <div className="mg-toolbar">
+          <a
+            href={PLATFORM_LOCATOR_SERVICES.googleFindDeviceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mg-btn mg-btn-secondary"
+          >
+            Google Encontrar Dispositivo
+          </a>
+          <a
+            href={PLATFORM_LOCATOR_SERVICES.appleFindMyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mg-btn mg-btn-secondary"
+          >
+            iCloud Buscar (iOS)
+          </a>
         </div>
       </div>
 
@@ -131,61 +396,227 @@ export function DevicesPage({
       <div className="mg-panel">
         <h2 className="mg-panel-title">Registar novo equipamento</h2>
         <form onSubmit={(e) => void handleRegister(e)}>
+          <div className="mg-field" style={{ marginBottom: 14 }}>
+            <label className="mg-label">
+              1. Plataforma a monitorizar (Android ou iOS)
+            </label>
+            <div className="mg-seg-group">
+              <button
+                type="button"
+                className={`mg-seg-btn ${platform === DevicePlatform.ANDROID ? 'active' : ''}`}
+                onClick={() => applyPlatformChange(DevicePlatform.ANDROID)}
+              >
+                Android (4G / 5G · Google)
+              </button>
+              <button
+                type="button"
+                className={`mg-seg-btn ${platform === DevicePlatform.IOS ? 'active' : ''}`}
+                onClick={() => applyPlatformChange(DevicePlatform.IOS)}
+              >
+                iOS (Apple iPhone / iPad 4G / 5G)
+              </button>
+            </div>
+            <div className="mg-hint">{platformSummary.locationProviderLabel}</div>
+          </div>
+
+          <div className="mg-form-grid" style={{ marginBottom: 6 }}>
+            <div className="mg-field">
+              <label className="mg-label">Geração de rede</label>
+              <select
+                className="mg-select"
+                value={networkFilter}
+                onChange={(e) =>
+                  applyNetworkFilterChange(
+                    e.target.value as 'ALL' | NetworkGeneration,
+                  )
+                }
+              >
+                <option value="ALL">Todas as gerações (4G LTE e 5G)</option>
+                <option value="5G">Apenas 5G</option>
+                <option value="4G">Apenas 4G LTE</option>
+              </select>
+            </div>
+
+            <div className="mg-field">
+              <label className="mg-label">Pesquisar marca ou modelo</label>
+              <input
+                className="mg-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  platform === DevicePlatform.IOS
+                    ? 'Ex.: iPhone 15, iPhone 11, SE...'
+                    : 'Ex.: Redmi Note 13, Galaxy A55, Tecno...'
+                }
+              />
+            </div>
+          </div>
+
+          {quickSearchMatches.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                gap: 6,
+                flexWrap: 'wrap',
+                marginBottom: 12,
+              }}
+            >
+              {quickSearchMatches.map((match) => (
+                <button
+                  key={`${match.brand}-${match.model}`}
+                  type="button"
+                  className="mg-btn mg-btn-secondary"
+                  style={{ fontSize: 12, padding: '4px 10px' }}
+                  onClick={() => handleQuickPick(match)}
+                >
+                  {match.brand} · {match.model} ({match.network})
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="mg-form-grid">
             <div className="mg-field">
               <label className="mg-label">Marca</label>
-              <input
-                className="mg-input"
-                value={brand}
-                onChange={(e) => setBrand(e.target.value)}
-                required
-                placeholder="Samsung"
-              />
+              <select
+                className="mg-select"
+                value={selectedBrand}
+                onChange={(e) => applyBrandChange(e.target.value)}
+              >
+                {availableBrands.map((brandName) => (
+                  <option key={brandName} value={brandName}>
+                    {brandName}
+                  </option>
+                ))}
+                <option value={CUSTOM_OPTION}>+ Outra marca (manual)</option>
+              </select>
+              {selectedBrand === CUSTOM_OPTION && (
+                <input
+                  className="mg-input"
+                  style={{ marginTop: 6 }}
+                  value={customBrand}
+                  onChange={(e) => setCustomBrand(e.target.value)}
+                  placeholder="Nome da marca"
+                  required
+                />
+              )}
             </div>
+
             <div className="mg-field">
-              <label className="mg-label">Modelo</label>
-              <input
-                className="mg-input"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                required
-                placeholder="Galaxy A55"
-              />
+              <label className="mg-label">
+                Modelo ({availableModels.length} modelos {platform === DevicePlatform.IOS ? 'iOS' : 'Android'})
+              </label>
+              <select
+                className="mg-select"
+                value={selectedModel}
+                onChange={(e) => applyModelChange(e.target.value)}
+              >
+                {availableModels.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name} · {item.network} ({item.year})
+                  </option>
+                ))}
+                <option value={CUSTOM_OPTION}>
+                  + Outro modelo desta marca (manual)
+                </option>
+              </select>
+              {(selectedBrand === CUSTOM_OPTION ||
+                selectedModel === CUSTOM_OPTION) && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <input
+                    className="mg-input"
+                    value={customModel}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                    placeholder="Modelo exacto (ex.: Redmi Note 13R)"
+                    required
+                  />
+                  <select
+                    className="mg-select"
+                    style={{ width: 92, flexShrink: 0 }}
+                    value={customNetwork}
+                    onChange={(e) =>
+                      setCustomNetwork(e.target.value as '4G' | '5G')
+                    }
+                  >
+                    <option value="5G">5G</option>
+                    <option value="4G">4G</option>
+                  </select>
+                </div>
+              )}
             </div>
+
+            <div className="mg-field">
+              <label className="mg-label">{osLabel}</label>
+              <select
+                className="mg-select"
+                value={selectedOs}
+                onChange={(e) => setSelectedOs(e.target.value)}
+              >
+                {osSelection.versions.map((ver) => (
+                  <option key={ver} value={ver}>
+                    {ver}
+                  </option>
+                ))}
+                <option value={CUSTOM_OPTION}>+ Outra versão</option>
+              </select>
+              {selectedOs === CUSTOM_OPTION && (
+                <input
+                  className="mg-input"
+                  style={{ marginTop: 6 }}
+                  value={customOs}
+                  onChange={(e) => setCustomOs(e.target.value)}
+                  placeholder={
+                    platform === DevicePlatform.IOS ? 'iOS 18.x' : 'Android 15'
+                  }
+                  required
+                />
+              )}
+            </div>
+
             <div className="mg-field">
               <label className="mg-label">Nome amigável (opcional)</label>
               <input
                 className="mg-input"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
-                placeholder="Telemóvel pessoal"
+                placeholder="Telemóvel pessoal ou frota"
               />
             </div>
-            <div className="mg-field">
-              <label className="mg-label">Versão Android</label>
-              <input
-                className="mg-input"
-                value={osVersion}
-                onChange={(e) => setOsVersion(e.target.value)}
-              />
-            </div>
+
             <div className="mg-field">
               <label className="mg-label">IMEI (opcional — protegido)</label>
               <input
                 className="mg-input"
                 value={imei}
                 onChange={(e) => setImei(e.target.value)}
-                placeholder="Opcional em Android 10+"
+                placeholder={
+                  platform === DevicePlatform.IOS
+                    ? 'Opcional (iOS restringe IMEI em apps)'
+                    : 'Opcional em Android 10+ (15 dígitos)'
+                }
               />
             </div>
+
             <div className="mg-field">
               <label className="mg-label">Número de série (opcional)</label>
               <input
                 className="mg-input"
                 value={serialNumber}
                 onChange={(e) => setSerialNumber(e.target.value)}
+                placeholder="Serial / referência de inventário"
               />
             </div>
+          </div>
+
+          <div className="mg-alert mg-alert-info" style={{ marginTop: 4 }}>
+            <strong>Perfil seleccionado:</strong> {platformSummary.label} ·{' '}
+            {effectiveBrand || 'Marca'} {effectiveModel || 'Modelo'} ·{' '}
+            <strong>Rede {effectiveNetwork}</strong> · {effectiveOsVersion || 'SO'}
+            <br />
+            <span style={{ fontSize: 12 }}>
+              {platformSummary.identifierGuidance}{' '}
+              {platformSummary.permissionGuidance}
+            </span>
           </div>
 
           <label
@@ -222,7 +653,7 @@ export function DevicesPage({
                 <th>Device ID</th>
                 <th>Equipamento</th>
                 <th>Identificadores</th>
-                <th>Chave</th>
+                <th>Credencial / Serviço</th>
                 <th>Conectividade</th>
                 <th>Estado</th>
                 <th>Acções</th>
@@ -244,10 +675,14 @@ export function DevicesPage({
                     <td>
                       <div style={{ fontWeight: 600 }}>
                         {device.brand} {device.model}
+                        {device.nickname ? ` (${device.nickname})` : ''}
                       </div>
                       <div style={{ fontSize: 12, color: '#475569' }}>
-                        {device.platform} · {device.osVersion ?? 'N/D'} ·{' '}
-                        {device.enrollmentType}
+                        {device.platform}
+                        {device.networkGeneration
+                          ? ` · ${device.networkGeneration}`
+                          : ''}{' '}
+                        · {device.osVersion ?? 'N/D'} · {device.enrollmentType}
                       </div>
                     </td>
                     <td>
@@ -264,9 +699,13 @@ export function DevicesPage({
                         <span className="mg-badge mg-badge-green">
                           v{device.activeKey.keyVersion} ({device.activeKey.algorithm})
                         </span>
+                      ) : device.platform === DevicePlatform.IOS ? (
+                        <span className="mg-badge mg-badge-blue">
+                          iOS / Web GPS
+                        </span>
                       ) : (
                         <span className="mg-badge mg-badge-amber">
-                          Sem chave Android
+                          Web GPS / Aguarda chave
                         </span>
                       )}
                     </td>
@@ -288,6 +727,34 @@ export function DevicesPage({
                         >
                           Mapa
                         </button>
+                        {device.businessStatus !== DeviceBusinessStatus.UNLINKED &&
+                          device.businessStatus !==
+                            DeviceBusinessStatus.SUSPENDED && (
+                            <button
+                              type="button"
+                              className="mg-btn mg-btn-primary"
+                              disabled={locatingDeviceId === device.id}
+                              onClick={() => void handleQuickLocate(device)}
+                            >
+                              {locatingDeviceId === device.id
+                                ? 'A localizar...'
+                                : 'GPS Agora'}
+                            </button>
+                          )}
+                        <a
+                          href={
+                            device.platform === DevicePlatform.IOS
+                              ? PLATFORM_LOCATOR_SERVICES.appleFindMyUrl
+                              : PLATFORM_LOCATOR_SERVICES.googleFindDeviceUrl
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mg-btn mg-btn-secondary"
+                        >
+                          {device.platform === DevicePlatform.IOS
+                            ? 'iCloud Buscar'
+                            : 'Google Find'}
+                        </a>
                         {(device.businessStatus === DeviceBusinessStatus.ACTIVE ||
                           device.businessStatus ===
                             DeviceBusinessStatus.PROTECTION_ENABLED) && (

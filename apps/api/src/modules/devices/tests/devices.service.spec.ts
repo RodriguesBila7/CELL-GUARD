@@ -99,11 +99,57 @@ describe('DevicesService', () => {
     );
 
     expect(result.deviceCode.startsWith('MG-')).toBe(true);
+    expect(result.networkGeneration).toBe('5G');
     expect(result.businessStatus).toBe(DeviceBusinessStatus.PENDING);
     expect(result.connectivityStatus).toBe(DeviceConnectivityStatus.OFFLINE);
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'DEVICE_REGISTERED' }),
     );
+  });
+
+  it('registers iOS and Redmi catalog devices with automatic 4G/5G network detection', async () => {
+    devicesRepository.createAndSave.mockImplementation(async (input) => ({
+      ...input,
+      networkGeneration: input.networkGeneration ?? null,
+      id: 'device-ios-1',
+      lastSeenAt: null,
+      unlinkedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }) as DeviceEntity);
+
+    const iosResult = await devicesService.registerDevice(
+      owner,
+      {
+        brand: 'Apple',
+        model: 'iPhone 15 Pro Max',
+        platform: DevicePlatform.IOS,
+        osVersion: 'iOS 18',
+        enrollmentType: EnrollmentType.CONSUMER,
+        trackingConsent: true,
+        keyAlgorithm: DeviceKeyAlgorithm.ECDSA_P256,
+      },
+      meta,
+    );
+
+    expect(iosResult.platform).toBe(DevicePlatform.IOS);
+    expect(iosResult.networkGeneration).toBe('5G');
+
+    const redmiResult = await devicesService.registerDevice(
+      owner,
+      {
+        brand: 'Redmi',
+        model: 'Redmi 14C (4G)',
+        platform: DevicePlatform.ANDROID,
+        osVersion: 'Android 14',
+        enrollmentType: EnrollmentType.CONSUMER,
+        trackingConsent: true,
+        keyAlgorithm: DeviceKeyAlgorithm.ECDSA_P256,
+      },
+      meta,
+    );
+
+    expect(redmiResult.networkGeneration).toBe('4G');
   });
 
   it('forbids non-admin users from registering ZERO_TOUCH devices', async () => {

@@ -18,6 +18,7 @@ export interface CreateDeviceInput {
   model: string;
   platform: DevicePlatform;
   osVersion: string | null;
+  networkGeneration?: string | null;
   appVersion: string | null;
   businessStatus: DeviceBusinessStatus;
   connectivityStatus: DeviceConnectivityStatus;

@@ -157,8 +157,17 @@ export function DashboardPage({
                       <code>{device.deviceCode}</code>
                     </td>
                     <td>
-                      {device.brand} {device.model}
-                      {device.nickname ? ` (${device.nickname})` : ''}
+                      <div style={{ fontWeight: 500 }}>
+                        {device.brand} {device.model}
+                        {device.nickname ? ` (${device.nickname})` : ''}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#475569' }}>
+                        {device.platform}
+                        {device.networkGeneration
+                          ? ` · ${device.networkGeneration}`
+                          : ''}{' '}
+                        {device.osVersion ? `· ${device.osVersion}` : ''}
+                      </div>
                     </td>
                     <td>
                       <StatusBadge status={device.connectivityStatus} />

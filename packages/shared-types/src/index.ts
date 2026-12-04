@@ -115,3 +115,5 @@ export enum PaymentStatus {
   FAILED = 'FAILED',
   CANCELLED = 'CANCELLED',
 }
+
+export * from './device-catalog';

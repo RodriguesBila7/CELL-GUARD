@@ -9,6 +9,7 @@ import {
   DeviceBusinessStatus,
   DeviceConnectivityStatus,
   EnrollmentType,
+  findCatalogModel,
 } from '@mobiguard/shared-types';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/interfaces/authenticated-user.interface';
@@ -79,14 +80,22 @@ export class DevicesService {
         ? DeviceBusinessStatus.ACTIVE
         : DeviceBusinessStatus.PENDING;
 
+    const brand = dto.brand.trim();
+    const model = dto.model.trim();
+    const networkGeneration =
+      dto.networkGeneration ??
+      findCatalogModel(dto.platform, brand, model)?.network ??
+      null;
+
     const device = await this.devicesRepository.createAndSave({
       deviceCode,
       ownerUserId: actor.sub,
       nickname: dto.nickname?.trim() || null,
-      brand: dto.brand.trim(),
-      model: dto.model.trim(),
+      brand,
+      model,
       platform: dto.platform,
       osVersion: dto.osVersion?.trim() || null,
+      networkGeneration,
       appVersion: dto.appVersion?.trim() || null,
       businessStatus,
       connectivityStatus: DeviceConnectivityStatus.OFFLINE,
@@ -127,6 +136,7 @@ export class DevicesService {
         payload: {
           deviceCode: device.deviceCode,
           platform: device.platform,
+          networkGeneration: device.networkGeneration,
           enrollmentType: device.enrollmentType,
           trackingConsent: device.trackingConsent,
           hasInitialKey,

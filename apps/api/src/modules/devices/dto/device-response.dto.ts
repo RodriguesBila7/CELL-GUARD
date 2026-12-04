@@ -5,6 +5,7 @@ import {
   DevicePlatform,
   EnrollmentStatus,
   EnrollmentType,
+  findCatalogModel,
 } from '@mobiguard/shared-types';
 import {
   DeviceIdentifierSummaryDto,
@@ -59,6 +60,9 @@ export class DeviceResponseDto {
 
   @ApiPropertyOptional({ nullable: true })
   osVersion!: string | null;
+
+  @ApiPropertyOptional({ nullable: true, example: '5G' })
+  networkGeneration!: string | null;
 
   @ApiPropertyOptional({ nullable: true })
   appVersion!: string | null;
@@ -116,6 +120,11 @@ export class DeviceResponseDto {
       model: entity.model,
       platform: entity.platform,
       osVersion: entity.osVersion,
+      networkGeneration:
+        entity.networkGeneration ??
+        findCatalogModel(entity.platform, entity.brand, entity.model)
+          ?.network ??
+        null,
       appVersion: entity.appVersion,
       businessStatus: entity.businessStatus,
       connectivityStatus: entity.connectivityStatus,

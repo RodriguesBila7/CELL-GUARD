@@ -54,6 +54,14 @@ export class DeviceEntity {
   @Column({ name: 'os_version', type: 'varchar', length: 40, nullable: true })
   osVersion!: string | null;
 
+  @Column({
+    name: 'network_generation',
+    type: 'varchar',
+    length: 16,
+    nullable: true,
+  })
+  networkGeneration!: string | null;
+
   @Column({ name: 'app_version', type: 'varchar', length: 40, nullable: true })
   appVersion!: string | null;
 

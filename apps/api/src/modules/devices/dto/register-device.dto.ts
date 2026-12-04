@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -48,6 +49,11 @@ export class RegisterDeviceDto {
   @IsString()
   @MaxLength(40)
   osVersion?: string;
+
+  @ApiPropertyOptional({ enum: ['4G', '5G', '4G/5G'], example: '5G' })
+  @IsOptional()
+  @IsIn(['4G', '5G', '4G/5G'])
+  networkGeneration?: string;
 
   @ApiPropertyOptional({ example: '1.0.0' })
   @IsOptional()

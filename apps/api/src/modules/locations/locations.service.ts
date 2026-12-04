@@ -65,8 +65,58 @@ export class LocationsService {
     authDevice: AuthenticatedDevice,
     dto: SubmitLocationDto,
   ): Promise<LocationPointDto> {
-    const recordedAt = this.parseAndValidateTimestamp(dto.recordedAt);
     const device = await this.requireAuthorizedTelemetryDevice(authDevice);
+    return this.persistAuthorizedLocation(device, dto);
+  }
+
+  async checkInLocation(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    dto: SubmitLocationDto,
+    meta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<LocationPointDto> {
+    const device = await this.devicesRepository.findById(deviceId);
+    if (!device) {
+      throw new NotFoundException('Device not found');
+    }
+    this.deviceAccessPolicy.assertCanManage(actor, device);
+
+    if (
+      device.businessStatus === DeviceBusinessStatus.UNLINKED ||
+      device.businessStatus === DeviceBusinessStatus.SUSPENDED
+    ) {
+      throw new ForbiddenException(
+        'Device is not permitted to report telemetry',
+      );
+    }
+
+    const pointDto = await this.persistAuthorizedLocation(device, dto, {
+      enforceMinInterval: false,
+    });
+    await this.auditService.record({
+      actorUserId: actor.sub,
+      action: 'DEVICE_WEB_GPS_CHECKIN',
+      resourceType: 'device',
+      resourceId: device.id,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: {
+        deviceCode: device.deviceCode,
+        platform: device.platform,
+        provider: dto.provider,
+        accuracyMeters: pointDto.accuracyMeters,
+      },
+    });
+    return pointDto;
+  }
+
+  private async persistAuthorizedLocation(
+    device: DeviceEntity,
+    dto: SubmitLocationDto,
+    options: { enforceMinInterval?: boolean } = {},
+  ): Promise<LocationPointDto> {
+    const enforceMinInterval = options.enforceMinInterval ?? true;
+    const recordedAt = this.parseAndValidateTimestamp(dto.recordedAt);
 
     if (!device.trackingConsent) {
       throw new ForbiddenException(
@@ -88,7 +138,7 @@ export class LocationsService {
       device.businessStatus === DeviceBusinessStatus.STOLEN ||
       device.businessStatus === DeviceBusinessStatus.RECOVERY_IN_PROGRESS;
 
-    if (!isRecoveryMode && this.minIntervalSeconds > 0) {
+    if (enforceMinInterval && !isRecoveryMode && this.minIntervalSeconds > 0) {
       const latest = await this.locationsRepository.findLatestByDeviceId(
         device.id,
       );
