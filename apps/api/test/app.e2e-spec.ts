@@ -127,6 +127,9 @@ describe('MobiGuard API Full Platform (e2e)', () => {
 
   const mockRedisService = {
     ping: jest.fn().mockResolvedValue({ ok: true, latencyMs: 1 }),
+    setJson: jest.fn().mockResolvedValue(undefined),
+    getJson: jest.fn().mockResolvedValue(null),
+    del: jest.fn().mockResolvedValue(undefined),
   };
 
   const inMemoryUsersRepo = {
@@ -1683,6 +1686,36 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     expect(calibratedRes.body.accuracyMeters).toBe(5);
     expect(calibratedRes.body.provider).toBe('manual-calibration');
     expect(calibratedRes.body.notes).toBe('Portão principal calibrado no mapa');
+
+    // 7. Real-time SSE stream enforces ownership and emits initial live snapshot
+    await request(app.getHttpServer())
+      .get(`/api/v1/devices/${ownerA.deviceId}/locations/stream`)
+      .set('Authorization', `Bearer ${ownerB.ownerToken}`)
+      .expect(403);
+
+    const sseController = new AbortController();
+    const sseRes = await fetch(
+      `${serverUrl}/api/v1/devices/${ownerA.deviceId}/locations/stream`,
+      {
+        headers: { Authorization: `Bearer ${ownerA.ownerToken}` },
+        signal: sseController.signal,
+      },
+    );
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+    const reader = sseRes.body?.getReader();
+    expect(reader).toBeDefined();
+    let ssePayload = '';
+    const decoder = new TextDecoder();
+    while (reader && !/event:\s*snapshot[\s\S]*\n\n/.test(ssePayload)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      ssePayload += decoder.decode(value, { stream: true });
+    }
+    await reader?.cancel().catch(() => undefined);
+    sseController.abort();
+    expect(ssePayload).toContain('event: snapshot');
+    expect(ssePayload).toContain('-25.9685');
 
     const delSingleRes = await request(app.getHttpServer())
       .delete(`/api/v1/devices/${ownerA.deviceId}/locations/${pointId}`)

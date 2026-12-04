@@ -5,15 +5,18 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Request, Response } from 'express';
 import {
   ConnectionType,
   DeviceBusinessStatus,
   DeviceConnectivityStatus,
   TrackingProfile,
 } from '@mobiguard/shared-types';
+import { RedisService } from '../../database/redis.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/interfaces/authenticated-user.interface';
 import { DeviceIdentityService } from '../device-identity/device-identity.service';
@@ -54,6 +57,7 @@ export class LocationsService {
     private readonly locationsGateway: LocationsGateway,
     private readonly auditService: AuditService,
     configService: ConfigService,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     this.minIntervalSeconds = configService.get<number>(
       'LOCATION_MIN_INTERVAL_SECONDS',
@@ -201,6 +205,7 @@ export class LocationsService {
       });
     }
     this.locationsGateway.emitLocationUpdated(device.ownerUserId, pointDto);
+    await this.syncRealtimeCache(device.id, pointDto);
 
     return pointDto;
   }
@@ -414,6 +419,7 @@ export class LocationsService {
     );
     if (!latest || latest.id === saved.id) {
       this.locationsGateway.emitLocationUpdated(device.ownerUserId, pointDto);
+      await this.syncRealtimeCache(device.id, pointDto);
     }
 
     await this.auditService.record({
@@ -454,6 +460,12 @@ export class LocationsService {
       this.devicesRepository.updateDevice(device.id, {
         lastSeenAt: nextLatest?.recordedAt ?? null,
       }),
+      nextLatest
+        ? this.syncRealtimeCache(
+            device.id,
+            LocationPointDto.fromEntity(nextLatest, this.staleAfterSeconds),
+          )
+        : this.invalidateRealtimeCache(device.id),
       this.auditService.record({
         actorUserId: actor.sub,
         action: 'DEVICE_LOCATION_DELETED',
@@ -482,6 +494,7 @@ export class LocationsService {
       this.devicesRepository.updateDevice(device.id, {
         lastSeenAt: null,
       }),
+      this.invalidateRealtimeCache(device.id),
       this.auditService.record({
         actorUserId: actor.sub,
         action: 'DEVICE_LOCATIONS_CLEARED',
@@ -494,6 +507,139 @@ export class LocationsService {
     ]);
 
     return { deletedCount };
+  }
+
+  async streamDeviceLocations(
+    actor: AuthenticatedUser,
+    deviceId: string,
+    req: Request,
+    res: Response,
+  ): Promise<void> {
+    const device = await this.requireReadableDevice(actor, deviceId);
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (eventName: string, payload: unknown): void => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    res.write('retry: 2000\n\n');
+
+    const initialPoint = await this.readLatestRealtimePoint(device.id);
+    let lastSignature = initialPoint
+      ? this.buildPointSignature(initialPoint)
+      : 'EMPTY';
+    writeEvent('snapshot', {
+      deviceId: device.id,
+      location: initialPoint,
+    });
+
+    await new Promise<void>((resolve) => {
+      let closed = false;
+      let tickCount = 0;
+      let checking = false;
+
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(pollTimer);
+        clearTimeout(windowTimer);
+        req.off?.('close', finish);
+        if (!res.writableEnded) {
+          res.end();
+        }
+        resolve();
+      };
+
+      const pollTimer = setInterval(() => {
+        if (closed || checking) return;
+        checking = true;
+        tickCount += 1;
+
+        void this.readLatestRealtimePoint(device.id)
+          .then((latestPoint) => {
+            if (closed) return;
+            const nextSignature = latestPoint
+              ? this.buildPointSignature(latestPoint)
+              : 'EMPTY';
+            if (nextSignature !== lastSignature) {
+              lastSignature = nextSignature;
+              writeEvent('location', latestPoint);
+            } else if (tickCount % 8 === 0 && !res.writableEnded) {
+              res.write(`: keepalive ${Date.now()}\n\n`);
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            checking = false;
+          });
+      }, 900);
+
+      // Keep each SSE stream cycle well inside serverless function limits; client auto-reconnects seamlessly
+      const windowTimer = setTimeout(finish, 18_000);
+      req.on('close', finish);
+    });
+  }
+
+  private realtimeCacheKey(deviceId: string): string {
+    return `mobiguard:loc:latest:${deviceId}`;
+  }
+
+  private buildPointSignature(point: LocationPointDto): string {
+    const isoTime =
+      point.recordedAt instanceof Date
+        ? point.recordedAt.toISOString()
+        : String(point.recordedAt);
+    return `${point.id}:${point.latitude}:${point.longitude}:${point.accuracyMeters}:${point.notes ?? ''}:${isoTime}`;
+  }
+
+  private async syncRealtimeCache(
+    deviceId: string,
+    point: LocationPointDto,
+  ): Promise<void> {
+    await this.redisService?.setJson(
+      this.realtimeCacheKey(deviceId),
+      point,
+      3600,
+    );
+  }
+
+  private async invalidateRealtimeCache(deviceId: string): Promise<void> {
+    await this.redisService?.del(this.realtimeCacheKey(deviceId));
+  }
+
+  private async readLatestRealtimePoint(
+    deviceId: string,
+  ): Promise<LocationPointDto | null> {
+    const cached = await this.redisService?.getJson<LocationPointDto>(
+      this.realtimeCacheKey(deviceId),
+    );
+    if (cached && cached.id) {
+      const recordedMs = new Date(cached.recordedAt).getTime();
+      const ageSeconds = Number.isNaN(recordedMs)
+        ? cached.ageSeconds
+        : Math.max(0, Math.floor((Date.now() - recordedMs) / 1000));
+      return {
+        ...cached,
+        ageSeconds,
+        isStale: ageSeconds > this.staleAfterSeconds,
+      };
+    }
+
+    const latest = await this.locationsRepository.findLatestByDeviceId(deviceId);
+    if (!latest) {
+      return null;
+    }
+    const dto = LocationPointDto.fromEntity(latest, this.staleAfterSeconds);
+    await this.syncRealtimeCache(deviceId, dto);
+    return dto;
   }
 
   async getLocationStatus(

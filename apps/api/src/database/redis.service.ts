@@ -52,12 +52,53 @@ export class RedisService implements OnModuleDestroy {
     });
   }
 
+  async setJson(
+    key: string,
+    value: unknown,
+    ttlSeconds = 3600,
+  ): Promise<void> {
+    try {
+      await this.ensureConnected();
+      await this.client.set(
+        key,
+        JSON.stringify(value),
+        'EX',
+        Math.max(10, ttlSeconds),
+      );
+    } catch {
+      // Cache writes are best-effort and must never fail location persistence
+    }
+  }
+
+  async getJson<T>(key: string): Promise<T | null> {
+    try {
+      await this.ensureConnected();
+      const raw = await this.client.get(key);
+      return raw ? (JSON.parse(raw) as T) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async del(key: string): Promise<void> {
+    try {
+      await this.ensureConnected();
+      await this.client.del(key);
+    } catch {
+      // Cache invalidation is best-effort
+    }
+  }
+
+  private async ensureConnected(): Promise<void> {
+    if (this.client.status === 'wait' || this.client.status === 'end') {
+      await this.client.connect();
+    }
+  }
+
   async ping(): Promise<RedisPingResult> {
     const startedAt = Date.now();
     try {
-      if (this.client.status === 'wait' || this.client.status === 'end') {
-        await this.client.connect();
-      }
+      await this.ensureConnected();
       const response = await this.client.ping();
       return {
         ok: response === 'PONG',

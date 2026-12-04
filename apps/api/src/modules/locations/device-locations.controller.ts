@@ -9,6 +9,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -22,7 +23,7 @@ import {
   ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { extractHttpClientMeta } from '../../common/http/request-meta.util';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -117,6 +118,20 @@ export class DeviceLocationsController {
     @Query() query: LocationHistoryQueryDto,
   ): Promise<PaginatedLocationHistoryDto> {
     return this.locationsService.getLocationHistory(actor, id, query);
+  }
+
+  @Get(':id/locations/stream')
+  @ApiOperation({
+    summary:
+      'Stream real-time Server-Sent Events (SSE) location updates for an authorized device',
+  })
+  streamDeviceLocations(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    return this.locationsService.streamDeviceLocations(actor, id, req, res);
   }
 
   @Get(':id/locations/:locationId')

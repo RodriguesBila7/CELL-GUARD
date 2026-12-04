@@ -17,6 +17,7 @@ function ConsoleShell() {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [livePoint, setLivePoint] = useState<LocationPoint | null>(null);
+  const [streamRealtimeActive, setStreamRealtimeActive] = useState(false);
 
   const { connected } = useMobiGuardSocket(
     Boolean(user),
@@ -44,7 +45,7 @@ function ConsoleShell() {
     <AppLayout
       section={section}
       onNavigate={setSection}
-      wsConnected={connected}
+      wsConnected={connected || streamRealtimeActive}
     >
       {section === 'dashboard' && (
         <DashboardPage
@@ -63,6 +64,8 @@ function ConsoleShell() {
           selectedDeviceId={selectedDeviceId}
           onSelectDevice={setSelectedDeviceId}
           livePoint={livePoint}
+          wsConnected={connected}
+          onLiveStreamActiveChange={setStreamRealtimeActive}
         />
       )}
       {section === 'recovery' && <RecoveryPage />}

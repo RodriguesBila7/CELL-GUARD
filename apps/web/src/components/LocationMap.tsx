@@ -19,6 +19,7 @@ export function LocationMap({
   history,
   deviceLabel,
   calibrationMode = false,
+  followLive = true,
   draftCoordinates = null,
   onPickCoordinates,
 }: {
@@ -26,6 +27,7 @@ export function LocationMap({
   history: LocationPoint[];
   deviceLabel?: string;
   calibrationMode?: boolean;
+  followLive?: boolean;
   draftCoordinates?: { latitude: number; longitude: number } | null;
   onPickCoordinates?: (coords: { latitude: number; longitude: number }) => void;
 }) {
@@ -34,6 +36,7 @@ export function LocationMap({
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const hasCenteredRef = useRef(false);
 
   const hasMapFocus = Boolean(latest || draftCoordinates || calibrationMode);
   const focusLat = draftCoordinates?.latitude ?? latest?.latitude ?? -25.9692;
@@ -166,7 +169,7 @@ export function LocationMap({
         weight: 2,
       })
         .bindPopup(
-          `<strong>${deviceLabel ?? 'Equipamento'}</strong><br/>Lat: ${latest.latitude.toFixed(6)}, Lng: ${latest.longitude.toFixed(6)}<br/>Precisão: ±${latest.accuracyMeters} m · ${latest.provider}${latest.notes ? `<br/>Nota: ${latest.notes}` : ''}`,
+          `<strong>${deviceLabel ?? 'Equipamento'}</strong><br/>Lat: ${latest.latitude.toFixed(6)}, Lng: ${latest.longitude.toFixed(6)}<br/>Precisão: ±${latest.accuracyMeters} m · ${latest.provider}${latest.speedMps !== null ? `<br/>Velocidade: ${(latest.speedMps * 3.6).toFixed(1)} km/h` : ''}${latest.notes ? `<br/>Nota: ${latest.notes}` : ''}`,
         )
         .addTo(group);
     }
@@ -192,13 +195,19 @@ export function LocationMap({
       });
     }
 
-    map.setView([focusLat, focusLng], calibrationMode ? 18 : 16);
+    if (!hasCenteredRef.current) {
+      map.setView([focusLat, focusLng], calibrationMode ? 18 : 16);
+      hasCenteredRef.current = true;
+    } else if (followLive) {
+      map.panTo([focusLat, focusLng], { animate: true });
+    }
   }, [
     latest,
     history,
     mode,
     deviceLabel,
     calibrationMode,
+    followLive,
     focusLat,
     focusLng,
     hasMapFocus,

@@ -140,7 +140,7 @@ export function AppLayout({
             <span
               className={`mg-badge ${wsConnected ? 'mg-badge-green' : 'mg-badge-blue'}`}
             >
-              {wsConnected ? 'Tempo real WebSocket' : 'API Activa (Sync HTTP)'}
+              {wsConnected ? 'Tempo real activo' : 'API Activa (Sync HTTP)'}
             </span>
             <span className="mg-badge mg-badge-neutral">{user?.role}</span>
           </div>

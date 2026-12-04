@@ -1,7 +1,8 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectionType, DevicePlatform } from '@mobiguard/shared-types';
 import { LocationMap } from '../components/LocationMap';
 import { StatusBadge } from '../components/StatusBadge';
+import { useLocationStream } from '../hooks/useLocationStream';
 import {
   DeviceRecord,
   LatestLocationResponse,
@@ -15,16 +16,21 @@ import {
   captureCurrentBrowserLocation,
   PLATFORM_LOCATOR_SERVICES,
   reverseGeocodeCoordinates,
+  startLiveGpsBroadcast,
 } from '../utils/location-services';
 
 export function TrackingPage({
   selectedDeviceId,
   onSelectDevice,
   livePoint,
+  wsConnected = false,
+  onLiveStreamActiveChange,
 }: {
   selectedDeviceId: string | null;
   onSelectDevice: (deviceId: string) => void;
   livePoint: LocationPoint | null;
+  wsConnected?: boolean;
+  onLiveStreamActiveChange?: (active: boolean) => void;
 }) {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latest, setLatest] = useState<LatestLocationResponse | null>(null);
@@ -33,7 +39,8 @@ export function TrackingPage({
     null,
   );
   const [resolvedAddress, setResolvedAddress] = useState<string | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [streamEnabled, setStreamEnabled] = useState(true);
+  const [followLive, setFollowLive] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,6 +48,12 @@ export function TrackingPage({
   const [calibrationStatus, setCalibrationStatus] = useState<string | null>(
     null,
   );
+
+  // Continuous live GPS transmitter state
+  const [broadcasting, setBroadcasting] = useState(false);
+  const [liveTxCount, setLiveTxCount] = useState(0);
+  const [lastLiveTxAt, setLastLiveTxAt] = useState<string | null>(null);
+  const broadcasterRef = useRef<{ stop: () => void } | null>(null);
 
   // Full CRUD form & interactive map pin state
   const [editorOpen, setEditorOpen] = useState(false);
@@ -98,42 +111,68 @@ export function TrackingPage({
     }
   }, []);
 
-  useEffect(() => {
-    if (selectedDeviceId) {
-      setEditorOpen(false);
-      setEditingPointId(null);
-      void loadTracking(selectedDeviceId);
-    }
-  }, [selectedDeviceId, loadTracking]);
+  const mergeIncomingRealtimePoint = useCallback((point: LocationPoint) => {
+    setLatest((prev) =>
+      prev
+        ? {
+            ...prev,
+            hasLocation: true,
+            connectivityStatus: prev.connectivityStatus,
+            location: point,
+          }
+        : prev,
+    );
+    setHistory((prev) => [point, ...prev.filter((item) => item.id !== point.id)]);
+  }, []);
+
+  const { streamState, lastEventAt } = useLocationStream(
+    selectedDeviceId,
+    streamEnabled && !editorOpen,
+    {
+      onSnapshot: (point) => {
+        if (point && point.deviceId === selectedDeviceId) {
+          mergeIncomingRealtimePoint(point);
+        }
+      },
+      onLocation: (point) => {
+        if (point.deviceId === selectedDeviceId) {
+          mergeIncomingRealtimePoint(point);
+        }
+      },
+    },
+  );
 
   useEffect(() => {
-    if (!selectedDeviceId || !autoRefresh || editorOpen) {
-      return;
-    }
-    const timer = window.setInterval(() => {
+    onLiveStreamActiveChange?.(streamState === 'live' || broadcasting);
+    return () => {
+      onLiveStreamActiveChange?.(false);
+    };
+  }, [streamState, broadcasting, onLiveStreamActiveChange]);
+
+  const stopLiveBroadcast = useCallback(() => {
+    broadcasterRef.current?.stop();
+    broadcasterRef.current = null;
+    setBroadcasting(false);
+  }, []);
+
+  useEffect(() => {
+    if (selectedDeviceId) {
+      stopLiveBroadcast();
+      setEditorOpen(false);
+      setEditingPointId(null);
+      setLiveTxCount(0);
+      setLastLiveTxAt(null);
       void loadTracking(selectedDeviceId);
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [selectedDeviceId, autoRefresh, editorOpen, loadTracking]);
+    }
+  }, [selectedDeviceId, loadTracking, stopLiveBroadcast]);
+
+  useEffect(() => () => stopLiveBroadcast(), [stopLiveBroadcast]);
 
   useEffect(() => {
     if (livePoint && livePoint.deviceId === selectedDeviceId) {
-      setLatest((prev) =>
-        prev
-          ? {
-              ...prev,
-              hasLocation: true,
-              connectivityStatus: prev.connectivityStatus,
-              location: livePoint,
-            }
-          : prev,
-      );
-      setHistory((prev) => [
-        livePoint,
-        ...prev.filter((item) => item.id !== livePoint.id),
-      ]);
+      mergeIncomingRealtimePoint(livePoint);
     }
-  }, [livePoint, selectedDeviceId]);
+  }, [livePoint, selectedDeviceId, mergeIncomingRealtimePoint]);
 
   const activePoint = latest?.location ?? null;
 
@@ -154,6 +193,54 @@ export function TrackingPage({
     });
     return () => controller.abort();
   }, [activePoint]);
+
+  const handleToggleLiveBroadcast = () => {
+    if (broadcasting) {
+      stopLiveBroadcast();
+      setInfo('Transmissão GPS em tempo real terminada.');
+      return;
+    }
+    if (!selectedDeviceId) return;
+
+    setError(null);
+    setInfo(null);
+    setLiveTxCount(0);
+    setBroadcasting(true);
+
+    try {
+      broadcasterRef.current = startLiveGpsBroadcast({
+        minIntervalMs: 5000,
+        minDistanceMeters: 3,
+        onFix: async (payload, meta) => {
+          const saved = await mobiguardApi.checkInDeviceLocation(
+            selectedDeviceId,
+            {
+              ...payload,
+              notes: meta.isFirst
+                ? 'Início transmissão GPS ao vivo'
+                : meta.distanceMovedMeters > 0
+                  ? `Movimento ao vivo (+${meta.distanceMovedMeters} m)`
+                  : 'Actualização contínua ao vivo',
+            },
+          );
+          mergeIncomingRealtimePoint(saved);
+          setLiveTxCount((count) => count + 1);
+          setLastLiveTxAt(new Date().toLocaleTimeString());
+        },
+        onError: (err) => {
+          setError(err.message);
+          stopLiveBroadcast();
+        },
+      });
+    } catch (err) {
+      setBroadcasting(false);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível iniciar o rastreio GPS em tempo real.',
+      );
+    }
+  };
 
   const parsedDraftCoords = useMemo(() => {
     const lat = Number(draftLat);
@@ -207,9 +294,7 @@ export function TrackingPage({
   };
 
   const handleCaptureAndSendGps = async () => {
-    if (!selectedDeviceId) {
-      return;
-    }
+    if (!selectedDeviceId) return;
     setError(null);
     setInfo(null);
     setLocating(true);
@@ -252,9 +337,7 @@ export function TrackingPage({
 
   const handleSavePointCrud = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedDeviceId) {
-      return;
-    }
+    if (!selectedDeviceId) return;
     const latitude = Number(draftLat);
     const longitude = Number(draftLng);
     const accuracyMeters = Number(draftAccuracy);
@@ -326,9 +409,7 @@ export function TrackingPage({
   };
 
   const handleDeletePoint = async (locationId: string) => {
-    if (!selectedDeviceId) {
-      return;
-    }
+    if (!selectedDeviceId) return;
     setError(null);
     setInfo(null);
     try {
@@ -349,9 +430,7 @@ export function TrackingPage({
   };
 
   const handleClearHistory = async () => {
-    if (!selectedDeviceId || history.length === 0) {
-      return;
-    }
+    if (!selectedDeviceId || history.length === 0) return;
     if (
       !window.confirm(
         'Tem a certeza que pretende limpar todo o histórico de coordenadas deste dispositivo?',
@@ -378,9 +457,7 @@ export function TrackingPage({
   };
 
   const handleCopyCoordinates = async () => {
-    if (!activePoint || !navigator.clipboard) {
-      return;
-    }
+    if (!activePoint || !navigator.clipboard) return;
     const coordsText = `${activePoint.latitude.toFixed(6)}, ${activePoint.longitude.toFixed(6)}`;
     try {
       await navigator.clipboard.writeText(coordsText);
@@ -404,21 +481,26 @@ export function TrackingPage({
     ? assessGpsPrecision(activePoint.accuracyMeters, activePoint.provider)
     : null;
 
+  const speedKmh =
+    activePoint?.speedMps !== null && activePoint?.speedMps !== undefined
+      ? (activePoint.speedMps * 3.6).toFixed(1)
+      : null;
+
   return (
     <div>
       <div className="mg-page-header">
         <div>
-          <h1 className="mg-page-title">Localização &amp; Mapa</h1>
+          <h1 className="mg-page-title">Localização em Tempo Real</h1>
           <p className="mg-page-subtitle">
             {selectedDevice
               ? `${selectedDevice.brand} ${selectedDevice.model} · ${selectedDevice.platform}${selectedDevice.networkGeneration ? ` · ${selectedDevice.networkGeneration}` : ''} · ${selectedDevice.osVersion ?? 'SO N/D'}`
-              : 'Coordenadas autorizadas, calibração de pino exacto e CRUD completo de localizações'}
+              : 'Stream contínuo (SSE + WebSocket), transmissão GPS ao vivo e calibração de pino'}
           </p>
         </div>
         <div className="mg-toolbar">
           <select
             className="mg-select"
-            style={{ width: 260 }}
+            style={{ width: 250 }}
             value={selectedDeviceId ?? ''}
             onChange={(e) => onSelectDevice(e.target.value)}
           >
@@ -436,18 +518,27 @@ export function TrackingPage({
             <>
               <button
                 type="button"
-                className="mg-btn mg-btn-primary"
+                className={`mg-btn ${broadcasting ? 'mg-btn-danger' : 'mg-btn-primary'}`}
+                onClick={handleToggleLiveBroadcast}
+              >
+                {broadcasting
+                  ? 'Parar Tempo Real'
+                  : 'Iniciar Rastreio Ao Vivo'}
+              </button>
+              <button
+                type="button"
+                className="mg-btn mg-btn-secondary"
                 disabled={locating}
                 onClick={() => void handleCaptureAndSendGps()}
               >
-                {locating ? 'A calibrar GPS...' : 'Localizar Agora (GPS Real)'}
+                {locating ? 'A calibrar...' : 'Check-in Único'}
               </button>
               <button
                 type="button"
                 className="mg-btn mg-btn-secondary"
                 onClick={openNewPointEditor}
               >
-                + Calibrar / Novo Ponto
+                + Calibrar Ponto
               </button>
               <button
                 type="button"
@@ -457,6 +548,56 @@ export function TrackingPage({
               >
                 Actualizar
               </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {selectedDeviceId && (
+        <div className="mg-panel" style={{ padding: '12px 16px' }}>
+          <div
+            className="mg-toolbar"
+            style={{ justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <div className="mg-toolbar" style={{ gap: 10 }}>
+              <span
+                className={`mg-badge ${streamState === 'live' || wsConnected ? 'mg-badge-green' : streamState === 'reconnecting' ? 'mg-badge-amber' : 'mg-badge-neutral'}`}
+              >
+                {wsConnected && streamState === 'live'
+                  ? 'Stream SSE + WebSocket Ao Vivo'
+                  : streamState === 'live'
+                    ? 'Stream SSE Ao Vivo'
+                    : wsConnected
+                      ? 'WebSocket Ao Vivo'
+                      : streamState === 'connecting' ||
+                          streamState === 'reconnecting'
+                        ? 'A ligar stream ao vivo...'
+                        : 'Stream em pausa'}
+              </span>
+              {broadcasting && (
+                <span className="mg-badge mg-badge-green">
+                  Emissor GPS Activo · {liveTxCount} envio(s)
+                  {lastLiveTxAt ? ` · último ${lastLiveTxAt}` : ''}
+                </span>
+              )}
+              {speedKmh !== null && (
+                <span className="mg-badge mg-badge-blue">
+                  Velocidade: {speedKmh} km/h
+                  {activePoint?.headingDegrees !== null &&
+                  activePoint?.headingDegrees !== undefined
+                    ? ` · Rumo ${Math.round(activePoint.headingDegrees)}°`
+                    : ''}
+                </span>
+              )}
+              {lastEventAt && (
+                <span style={{ fontSize: 12, color: '#475569' }}>
+                  Último sinal:{' '}
+                  {new Date(lastEventAt).toLocaleTimeString()}
+                </span>
+              )}
+            </div>
+
+            <div className="mg-toolbar" style={{ gap: 12 }}>
               <label
                 style={{
                   display: 'flex',
@@ -468,15 +609,39 @@ export function TrackingPage({
               >
                 <input
                   type="checkbox"
-                  checked={autoRefresh}
-                  onChange={(e) => setAutoRefresh(e.target.checked)}
+                  checked={streamEnabled}
+                  onChange={(e) => setStreamEnabled(e.target.checked)}
                 />
-                Auto 15s
+                Receber em tempo real
               </label>
-            </>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12,
+                  color: '#475569',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={followLive}
+                  onChange={(e) => setFollowLive(e.target.checked)}
+                />
+                Seguir pino no mapa
+              </label>
+            </div>
+          </div>
+          {broadcasting && (
+            <div className="mg-hint" style={{ marginTop: 6 }}>
+              Transmissão transparente activa neste navegador: enquanto este
+              separador permanecer aberto com GPS autorizado, cada deslocação
+              igual ou superior a 3 m ou intervalo de 5 s é enviada em tempo
+              real para a sua conta MobiGuard.
+            </div>
           )}
         </div>
-      </div>
+      )}
 
       {calibrationStatus && (
         <div className="mg-alert mg-alert-info">{calibrationStatus}</div>
@@ -529,15 +694,22 @@ export function TrackingPage({
             </div>
           </div>
           <div className="mg-kpi">
-            <div className="mg-kpi-label">Idade da coordenada</div>
-            <div style={{ marginTop: 6 }}>
+            <div className="mg-kpi-label">Telemetria &amp; Idade</div>
+            <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {activePoint ? (
-                <span
-                  className={`mg-badge ${activePoint.isStale ? 'mg-badge-amber' : 'mg-badge-green'}`}
-                >
-                  {activePoint.ageSeconds}s{' '}
-                  {activePoint.isStale ? '(Antiga)' : '(Recente)'}
-                </span>
+                <>
+                  <span
+                    className={`mg-badge ${activePoint.isStale ? 'mg-badge-amber' : 'mg-badge-green'}`}
+                  >
+                    {activePoint.ageSeconds}s{' '}
+                    {activePoint.isStale ? '(Antiga)' : '(Ao vivo)'}
+                  </span>
+                  {activePoint.batteryLevel !== null && (
+                    <span className="mg-badge mg-badge-neutral">
+                      Bat. {activePoint.batteryLevel}%
+                    </span>
+                  )}
+                </>
               ) : (
                 <span className="mg-badge mg-badge-neutral">
                   Sem coordenadas
@@ -711,6 +883,7 @@ export function TrackingPage({
               : undefined
           }
           calibrationMode={editorOpen}
+          followLive={followLive}
           draftCoordinates={parsedDraftCoords}
           onPickCoordinates={handlePickCoordinates}
         />
@@ -727,6 +900,13 @@ export function TrackingPage({
               <strong>Provedor:</strong> <code>{activePoint.provider}</code> ·{' '}
               <strong>Recolhida:</strong>{' '}
               {new Date(activePoint.recordedAt).toLocaleString()}
+              {activePoint.altitudeMeters !== null && (
+                <>
+                  {' '}
+                  · <strong>Altitude:</strong>{' '}
+                  {Math.round(activePoint.altitudeMeters)} m
+                </>
+              )}
               {activePoint.notes && (
                 <div style={{ marginTop: 4, color: '#1e3a8a', fontSize: 12 }}>
                   <strong>Nota do operador:</strong> {activePoint.notes}

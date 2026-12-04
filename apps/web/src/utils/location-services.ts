@@ -251,7 +251,14 @@ export async function captureCurrentBrowserLocation(options?: {
     }
   }
 
-  const { coords, timestamp } = bestPosition;
+  return buildPayloadFromPosition(bestPosition, batteryLevel);
+}
+
+function buildPayloadFromPosition(
+  position: GeolocationPosition,
+  batteryLevel?: number,
+): BrowserGpsCheckInPayload {
+  const { coords, timestamp } = position;
   const roundedAccuracy = Math.max(1, Math.round(coords.accuracy));
 
   return {
@@ -271,6 +278,124 @@ export async function captureCurrentBrowserLocation(options?: {
     recordedAt: new Date(timestamp || Date.now()).toISOString(),
     foregroundPermissionGranted: true,
     backgroundPermissionGranted: false,
+  };
+}
+
+export function haversineDistanceMeters(
+  a: { latitude: number; longitude: number },
+  b: { latitude: number; longitude: number },
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.latitude - a.latitude);
+  const dLng = toRad(b.longitude - a.longitude);
+  const lat1 = toRad(a.latitude);
+  const lat2 = toRad(b.latitude);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h =
+    sinDLat * sinDLat +
+    Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+export function startLiveGpsBroadcast(handlers: {
+  onFix: (
+    payload: BrowserGpsCheckInPayload,
+    meta: { distanceMovedMeters: number; isFirst: boolean },
+  ) => Promise<void> | void;
+  onError: (err: Error) => void;
+  minIntervalMs?: number;
+  minDistanceMeters?: number;
+}): { stop: () => void } {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error(
+      'Este navegador não suporta transmissão contínua de Geolocalização (GPS).',
+    );
+  }
+
+  const minIntervalMs = handlers.minIntervalMs ?? 5000;
+  const minDistanceMeters = handlers.minDistanceMeters ?? 3;
+  let stopped = false;
+  let inFlight = false;
+  let lastSentAt = 0;
+  let lastSentCoords: { latitude: number; longitude: number; accuracy: number } | null =
+    null;
+
+  const watchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      if (stopped || inFlight) return;
+      const now = Date.now();
+      const current = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: Math.max(1, Math.round(pos.coords.accuracy)),
+      };
+      const isFirst = lastSentCoords === null;
+      const distanceMovedMeters = lastSentCoords
+        ? haversineDistanceMeters(lastSentCoords, current)
+        : 0;
+      const elapsed = now - lastSentAt;
+      const accuracyImproved =
+        lastSentCoords !== null &&
+        current.accuracy <= Math.max(5, lastSentCoords.accuracy * 0.7) &&
+        elapsed >= 2000;
+      const movedEnough =
+        distanceMovedMeters >= minDistanceMeters && elapsed >= 2000;
+      const heartbeatDue = elapsed >= minIntervalMs;
+
+      if (!isFirst && !accuracyImproved && !movedEnough && !heartbeatDue) {
+        return;
+      }
+
+      inFlight = true;
+      void (async () => {
+        let batteryLevel: number | undefined;
+        const nav = navigator as NavigatorWithExtras;
+        if (typeof nav.getBattery === 'function') {
+          try {
+            const battery = await nav.getBattery();
+            batteryLevel = Math.round(battery.level * 100);
+          } catch {
+            batteryLevel = undefined;
+          }
+        }
+        if (stopped) return;
+        const payload = buildPayloadFromPosition(pos, batteryLevel);
+        await handlers.onFix(payload, {
+          distanceMovedMeters: Math.round(distanceMovedMeters * 10) / 10,
+          isFirst,
+        });
+        lastSentAt = Date.now();
+        lastSentCoords = current;
+      })()
+        .catch((err) => {
+          if (!stopped) {
+            handlers.onError(
+              err instanceof Error
+                ? err
+                : new Error('Falha ao transmitir posição GPS em tempo real.'),
+            );
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    },
+    (err) => {
+      if (!stopped) {
+        handlers.onError(formatGeolocationError(err));
+      }
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
+  );
+
+  return {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      navigator.geolocation.clearWatch(watchId);
+    },
   };
 }
 

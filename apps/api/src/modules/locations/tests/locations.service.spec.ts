@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import {
   ForbiddenException,
   HttpException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Request, Response } from 'express';
 import {
   ConnectionType,
   DeviceBusinessStatus,
@@ -13,6 +15,7 @@ import {
   UserStatus,
 } from '@mobiguard/shared-types';
 import { AuditService } from '../../audit/audit.service';
+import { RedisService } from '../../../database/redis.service';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { DeviceIdentityService } from '../../device-identity/device-identity.service';
 import { DevicesRepository } from '../../devices/devices.repository';
@@ -30,6 +33,7 @@ describe('LocationsService', () => {
   let deviceIdentityService: jest.Mocked<DeviceIdentityService>;
   let locationsGateway: jest.Mocked<LocationsGateway>;
   let auditService: jest.Mocked<AuditService>;
+  let redisService: jest.Mocked<RedisService>;
   let locationsService: LocationsService;
 
   const owner: AuthenticatedUser = {
@@ -99,6 +103,12 @@ describe('LocationsService', () => {
       record: jest.fn().mockResolvedValue(undefined),
     } as unknown as jest.Mocked<AuditService>;
 
+    redisService = {
+      setJson: jest.fn().mockResolvedValue(undefined),
+      getJson: jest.fn().mockResolvedValue(null),
+      del: jest.fn().mockResolvedValue(undefined),
+    } as unknown as jest.Mocked<RedisService>;
+
     const configService = {
       get: jest.fn((key: string, fallback: unknown) => {
         if (key === 'LOCATION_MIN_INTERVAL_SECONDS') return 5;
@@ -115,6 +125,7 @@ describe('LocationsService', () => {
       locationsGateway,
       auditService,
       configService,
+      redisService,
     );
   });
 
@@ -367,8 +378,108 @@ describe('LocationsService', () => {
       { ipAddress: '127.0.0.1', userAgent: 'jest' },
     );
     expect(clearRes.deletedCount).toBe(2);
+    expect(redisService.del).toHaveBeenCalledWith('mobiguard:loc:latest:device-1');
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'DEVICE_LOCATIONS_CLEARED' }),
     );
+  });
+
+  it('syncs realtime Redis cache on submit and enforces ownership on SSE stream', async () => {
+    const now = new Date();
+    const latestPoint = {
+      id: 'loc-live-1',
+      deviceId: 'device-1',
+      clientEventId: 'evt-live-1',
+      latitude: -25.9692,
+      longitude: 32.5732,
+      accuracyMeters: 6,
+      altitudeMeters: 42,
+      speedMps: 4.5,
+      headingDegrees: 90,
+      batteryLevel: 85,
+      connectionType: ConnectionType.MOBILE_DATA,
+      provider: 'browser-gnss-live-watch',
+      notes: null,
+      recordedAt: now,
+      receivedAt: now,
+    } as DeviceLocationEntity;
+
+    locationsRepository.createLocation.mockResolvedValue(latestPoint);
+    await locationsService.submitLocation(authDevice, {
+      latitude: -25.9692,
+      longitude: 32.5732,
+      accuracyMeters: 6,
+      altitudeMeters: 42,
+      speedMps: 4.5,
+      headingDegrees: 90,
+      batteryLevel: 85,
+      connectionType: ConnectionType.MOBILE_DATA,
+      provider: 'browser-gnss-live-watch',
+      recordedAt: now.toISOString(),
+      clientEventId: 'evt-live-1',
+    });
+
+    expect(redisService.setJson).toHaveBeenCalledWith(
+      'mobiguard:loc:latest:device-1',
+      expect.objectContaining({ id: 'loc-live-1', speedMps: 4.5 }),
+      expect.any(Number),
+    );
+
+    const otherUser: AuthenticatedUser = {
+      ...owner,
+      sub: 'other-owner',
+    };
+    const deniedReq = new EventEmitter() as unknown as Request;
+    const deniedRes = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn(),
+      writeHead: jest.fn(),
+      flushHeaders: jest.fn(),
+      write: jest.fn(),
+      end: jest.fn(),
+    } as unknown as Response;
+
+    await expect(
+      locationsService.streamDeviceLocations(
+        otherUser,
+        'device-1',
+        deniedReq,
+        deniedRes,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    locationsRepository.findLatestByDeviceId.mockResolvedValue(latestPoint);
+    const req = new EventEmitter() as unknown as Request;
+    const chunks: string[] = [];
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn(),
+      writeHead: jest.fn(),
+      flushHeaders: jest.fn(),
+      writableEnded: false,
+      destroyed: false,
+      write: jest.fn((chunk: string) => {
+        chunks.push(chunk);
+        if (chunks.join('').includes('"speedMps":4.5')) {
+          setImmediate(() => (req as unknown as EventEmitter).emit('close'));
+        }
+        return true;
+      }),
+      end: jest.fn(),
+    } as unknown as Response;
+
+    const fallbackClose = setTimeout(() => {
+      (req as unknown as EventEmitter).emit('close');
+    }, 500);
+    try {
+      await locationsService.streamDeviceLocations(owner, 'device-1', req, res);
+    } finally {
+      clearTimeout(fallbackClose);
+    }
+
+    const output = chunks.join('');
+    expect(output).toContain('event: snapshot');
+    expect(output).toContain('-25.9692');
+    expect(output).toContain('"speedMps":4.5');
   });
 });

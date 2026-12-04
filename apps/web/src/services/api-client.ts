@@ -88,6 +88,10 @@ async function attemptTokenRefresh(): Promise<StoredTokens | null> {
   return refreshPromise;
 }
 
+export async function refreshSessionTokens(): Promise<StoredTokens | null> {
+  return attemptTokenRefresh();
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
