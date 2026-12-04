@@ -5,6 +5,7 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { MonitoringPage } from './pages/MonitoringPage';
+import { PhoneAgentPage } from './pages/PhoneAgentPage';
 import { RecoveryPage } from './pages/RecoveryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
@@ -16,12 +17,21 @@ import { AuthProvider, useAuth } from './stores/auth.context';
 function ConsoleShell() {
   const { user, loading } = useAuth();
   const [section, setSection] = useState<NavSection>('dashboard');
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('deviceId');
+  });
+  const [phoneAgentMode, setPhoneAgentMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      new URLSearchParams(window.location.search).get('mode') === 'phone-agent'
+    );
+  });
   const [livePoint, setLivePoint] = useState<LocationPoint | null>(null);
   const [streamRealtimeActive, setStreamRealtimeActive] = useState(false);
 
   const { connected } = useMobiGuardSocket(
-    Boolean(user),
+    Boolean(user) && !phoneAgentMode,
     selectedDeviceId,
     {
       onLocationUpdated: (point) => setLivePoint(point),
@@ -40,6 +50,20 @@ function ConsoleShell() {
 
   if (!user) {
     return <AuthPage />;
+  }
+
+  if (phoneAgentMode) {
+    return (
+      <PhoneAgentPage
+        initialDeviceId={selectedDeviceId}
+        onExitAgentMode={() => {
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+          setPhoneAgentMode(false);
+        }}
+      />
+    );
   }
 
   return (

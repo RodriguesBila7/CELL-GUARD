@@ -140,3 +140,78 @@ data class UpdateLocationStatusRequest(
 data class ApiErrorResponse(
     val message: String? = null,
 )
+
+@Serializable
+data class RemoteCommandPayloadDto(
+    val lockMessage: String? = null,
+    val contactPhone: String? = null,
+    val alarmDurationSeconds: Int? = null,
+    val recordDurationSeconds: Int? = null,
+    val sessionId: String? = null,
+    val lens: String? = null,
+)
+
+@Serializable
+data class RemoteCommandDto(
+    val id: String,
+    val deviceId: String,
+    val commandType: String,
+    val status: String,
+    val payload: RemoteCommandPayloadDto? = null,
+    val createdAt: String,
+)
+
+@Serializable
+data class MonitoringSessionDto(
+    val id: String,
+    val deviceId: String,
+    val sessionType: String,
+    val status: String,
+    val activeIndicator: String,
+    val expiresAt: String,
+)
+
+@Serializable
+data class AgentWorkResponse(
+    val deviceId: String,
+    val serverTime: String,
+    val pendingCommands: List<RemoteCommandDto>,
+    val authorizedSessions: List<MonitoringSessionDto>,
+)
+
+@Serializable
+data class AckCommandRequest(
+    val status: String,
+    val failureReason: String? = null,
+)
+
+@Serializable
+data class UploadVisualCaptureRequest(
+    val sessionId: String? = null,
+    val lens: String,
+    val mimeType: String,
+    val dataUrl: String,
+    val indicatorDisplayed: Boolean = true,
+    val capturedAt: String,
+    val notes: String? = null,
+)
+
+@Serializable
+data class UploadAudioCaptureRequest(
+    val sessionId: String? = null,
+    val mimeType: String,
+    val durationSeconds: Int,
+    val dataUrl: String,
+    val indicatorDisplayed: Boolean = true,
+    val capturedAt: String,
+    val notes: String? = null,
+)
+
+@Serializable
+data class ReportSimTelemetryRequest(
+    val simSlotIndex: Int = 0,
+    val carrierName: String,
+    val countryIso: String? = null,
+    val iccid: String? = null,
+    val simPresent: Boolean,
+)

@@ -740,6 +740,8 @@ export const mobiguardApi = {
       lockMessage?: string;
       contactPhone?: string;
       alarmDurationSeconds?: number;
+      recordDurationSeconds?: number;
+      sessionId?: string;
       confirmationCode?: string;
     },
   ) =>
@@ -753,25 +755,6 @@ export const mobiguardApi = {
       `/devices/${deviceId}/monitoring/commands/${commandId}/cancel`,
       { method: 'POST' },
     ),
-
-  reportSimTelemetry: (
-    deviceId: string,
-    payload: {
-      simSlotIndex?: number;
-      carrierName: string;
-      countryIso?: string;
-      iccid?: string;
-      simPresent: boolean;
-    },
-  ) =>
-    apiRequest<{
-      profile: SimProfileRecord;
-      simChanged: boolean;
-      alert: SecurityAlertRecord | null;
-    }>(`/devices/${deviceId}/monitoring/sim-telemetry`, {
-      method: 'POST',
-      body: payload,
-    }),
 
   updateSecurityAlert: (
     deviceId: string,
@@ -787,4 +770,165 @@ export const mobiguardApi = {
     apiRequest<IncidentReportDossier>(
       `/devices/${deviceId}/monitoring/incident-report`,
     ),
+
+  provisionDeviceKey: (
+    deviceId: string,
+    payload: { algorithm: DeviceKeyAlgorithm; publicKeyPem: string },
+  ) =>
+    apiRequest<{
+      id: string;
+      keyVersion: number;
+      algorithm: DeviceKeyAlgorithm;
+      fingerprintSha256: string;
+      status: DeviceKeyStatus;
+    }>(`/device-identity/${deviceId}/keys`, { method: 'POST', body: payload }),
+
+  createDeviceChallenge: (deviceId: string) =>
+    apiRequest<{
+      deviceId: string;
+      deviceCode: string;
+      nonce: string;
+      expiresAt: string;
+    }>(`/device-identity/${deviceId}/challenges`, {
+      method: 'POST',
+      body: {},
+      auth: false,
+    }),
+
+  verifyDeviceChallenge: (
+    deviceId: string,
+    payload: {
+      keyVersion: number;
+      nonce: string;
+      timestamp: string;
+      signature: string;
+    },
+  ) =>
+    apiRequest<{
+      verified: boolean;
+      deviceId: string;
+      deviceCode: string;
+      keyVersion: number;
+      businessStatus: DeviceBusinessStatus;
+      connectivityStatus: DeviceConnectivityStatus;
+      deviceAccessToken: string;
+      expiresInSeconds: number;
+    }>(`/devices/${deviceId}/verify`, {
+      method: 'POST',
+      body: payload,
+      auth: false,
+    }),
+
+  agentPollWork: (deviceAccessToken: string) =>
+    apiRequest<{
+      deviceId: string;
+      serverTime: string;
+      pendingCommands: RemoteCommandRecord[];
+      authorizedSessions: MonitoringSessionRecord[];
+    }>('/monitoring/agent/commands', {
+      auth: false,
+      bearerToken: deviceAccessToken,
+    }),
+
+  agentAckCommand: (
+    deviceAccessToken: string,
+    commandId: string,
+    payload: {
+      status: RemoteCommandStatus.DELIVERED | RemoteCommandStatus.EXECUTED | RemoteCommandStatus.REJECTED;
+      failureReason?: string;
+    },
+  ) =>
+    apiRequest<RemoteCommandRecord>(
+      `/monitoring/agent/commands/${commandId}/ack`,
+      {
+        method: 'POST',
+        body: payload,
+        auth: false,
+        bearerToken: deviceAccessToken,
+      },
+    ),
+
+  agentUploadVisualCapture: (
+    deviceAccessToken: string,
+    payload: {
+      sessionId?: string;
+      lens: CameraLens;
+      mimeType: string;
+      dataUrl: string;
+      indicatorDisplayed: boolean;
+      capturedAt?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<MediaCaptureRecord>('/monitoring/agent/captures', {
+      method: 'POST',
+      body: payload,
+      auth: false,
+      bearerToken: deviceAccessToken,
+    }),
+
+  agentUploadAudioCapture: (
+    deviceAccessToken: string,
+    payload: {
+      sessionId?: string;
+      mimeType: string;
+      durationSeconds: number;
+      dataUrl: string;
+      indicatorDisplayed: boolean;
+      capturedAt?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<MediaCaptureRecord>('/monitoring/agent/audio', {
+      method: 'POST',
+      body: payload,
+      auth: false,
+      bearerToken: deviceAccessToken,
+    }),
+
+  agentReportSimTelemetry: (
+    deviceAccessToken: string,
+    payload: {
+      simSlotIndex?: number;
+      carrierName: string;
+      countryIso?: string;
+      iccid?: string;
+      simPresent: boolean;
+    },
+  ) =>
+    apiRequest<{
+      profile: SimProfileRecord;
+      simChanged: boolean;
+      alert: SecurityAlertRecord | null;
+    }>('/monitoring/agent/sim-telemetry', {
+      method: 'POST',
+      body: payload,
+      auth: false,
+      bearerToken: deviceAccessToken,
+    }),
+
+  agentSubmitLocation: (
+    deviceAccessToken: string,
+    payload: {
+      latitude: number;
+      longitude: number;
+      accuracyMeters: number;
+      altitudeMeters?: number;
+      speedMps?: number;
+      headingDegrees?: number;
+      batteryLevel?: number;
+      connectionType: ConnectionType;
+      provider: string;
+      notes?: string;
+      recordedAt: string;
+      foregroundPermissionGranted: boolean;
+      backgroundPermissionGranted: boolean;
+    },
+  ) =>
+    apiRequest<LocationPoint>('/locations', {
+      method: 'POST',
+      body: payload,
+      auth: false,
+      bearerToken: deviceAccessToken,
+    }),
 };

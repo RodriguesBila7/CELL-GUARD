@@ -2143,7 +2143,15 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .set('Authorization', `Bearer ${intruder.ownerToken}`)
       .expect(403);
 
-    // 2. Agent capture denied before owner authorizes an active session
+    // 2. Agent capture and remote capture command denied before owner authorizes an active session
+    await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.CAPTURE_PHOTO_FRONT,
+      })
+      .expect(403);
+
     const sampleImageBase64 = Buffer.alloc(140_000, 65).toString('base64');
     await request(app.getHttpServer())
       .post('/api/v1/monitoring/agent/captures')
@@ -2156,7 +2164,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       })
       .expect(403);
 
-    // 3. Owner starts explicit DUAL monitoring session
+    // 3. Owner starts explicit DUAL monitoring session & dispatches remote phone capture/audio commands
     const sessRes = await request(app.getHttpServer())
       .post(`/api/v1/devices/${owner.deviceId}/monitoring/sessions`)
       .set('Authorization', `Bearer ${owner.ownerToken}`)
@@ -2169,6 +2177,29 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     expect(sessRes.body.status).toBe(MonitoringSessionStatus.ACTIVE);
     expect(sessRes.body.activeIndicator).toBe('CAMERA_AND_MIC_ACTIVE');
     const sessionId = sessRes.body.id as string;
+
+    const remoteFrontCmd = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.CAPTURE_PHOTO_FRONT,
+        sessionId,
+      })
+      .expect(201);
+    expect(remoteFrontCmd.body.commandType).toBe(
+      RemoteCommandType.CAPTURE_PHOTO_FRONT,
+    );
+
+    const remoteAudioCmd = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.RECORD_AUDIO,
+        sessionId,
+        recordDurationSeconds: 10,
+      })
+      .expect(201);
+    expect(remoteAudioCmd.body.payload.recordDurationSeconds).toBe(10);
 
     // 4. Enrolled agent uploads large (>100KB) front capture and audio clip under active session
     const frontRes = await request(app.getHttpServer())
@@ -2287,7 +2318,7 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .set('Authorization', `Bearer ${owner.ownerToken}`)
       .expect(200);
     expect(dossierRes.body.authorizedMediaSummary.length).toBe(2);
-    expect(dossierRes.body.remoteCommands.length).toBe(2);
+    expect(dossierRes.body.remoteCommands.length).toBe(4);
     expect(dossierRes.body.complianceNotice).toContain('IMEI');
 
     // Stop active session cleanly

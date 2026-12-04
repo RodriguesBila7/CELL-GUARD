@@ -102,6 +102,74 @@ class MobiGuardApiClient(
         executePostUnit("/locations/status", body, deviceAccessToken)
     }
 
+    suspend fun pollAgentWork(deviceAccessToken: String): AgentWorkResponse {
+        return executeGet("/monitoring/agent/commands", deviceAccessToken, AgentWorkResponse.serializer())
+    }
+
+    suspend fun ackAgentCommand(
+        deviceAccessToken: String,
+        commandId: String,
+        request: AckCommandRequest,
+    ) {
+        val body = json.encodeToString(AckCommandRequest.serializer(), request)
+        executePostUnit("/monitoring/agent/commands/$commandId/ack", body, deviceAccessToken)
+    }
+
+    suspend fun uploadVisualCapture(
+        deviceAccessToken: String,
+        request: UploadVisualCaptureRequest,
+    ) {
+        val body = json.encodeToString(UploadVisualCaptureRequest.serializer(), request)
+        executePostUnit("/monitoring/agent/captures", body, deviceAccessToken)
+    }
+
+    suspend fun uploadAudioCapture(
+        deviceAccessToken: String,
+        request: UploadAudioCaptureRequest,
+    ) {
+        val body = json.encodeToString(UploadAudioCaptureRequest.serializer(), request)
+        executePostUnit("/monitoring/agent/audio", body, deviceAccessToken)
+    }
+
+    suspend fun reportSimTelemetry(
+        deviceAccessToken: String,
+        request: ReportSimTelemetryRequest,
+    ) {
+        val body = json.encodeToString(ReportSimTelemetryRequest.serializer(), request)
+        executePostUnit("/monitoring/agent/sim-telemetry", body, deviceAccessToken)
+    }
+
+    private suspend fun <T> executeGet(
+        path: String,
+        bearerToken: String?,
+        deserializer: KSerializer<T>,
+    ): T = withContext(Dispatchers.IO) {
+        val raw = performGet(path, bearerToken)
+        json.decodeFromString(deserializer, raw)
+    }
+
+    private fun performGet(
+        path: String,
+        bearerToken: String?,
+    ): String {
+        val url = "${sessionStore.apiBaseUrl}$path"
+        val builder = Request.Builder().url(url).get()
+        if (!bearerToken.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $bearerToken")
+        }
+
+        client.newCall(builder.build()).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw ApiException(response.code, "HTTP ${response.code}: $responseBody")
+            }
+            if (responseBody.isBlank()) {
+                throw IOException("Empty response body from $path")
+            }
+            return responseBody
+        }
+    }
+
     private suspend fun <T> executePost(
         path: String,
         jsonBody: String,

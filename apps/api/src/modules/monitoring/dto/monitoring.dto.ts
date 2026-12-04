@@ -182,6 +182,19 @@ export class IssueRemoteCommandDto {
   @Max(180)
   alarmDurationSeconds?: number;
 
+  @ApiPropertyOptional({ minimum: 3, maximum: 120, default: 15 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(3)
+  @Max(120)
+  recordDurationSeconds?: number;
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  sessionId?: string;
+
   @ApiPropertyOptional({
     description: 'Required confirmation (deviceCode) when issuing REMOTE_WIPE',
   })

@@ -493,13 +493,40 @@ export class MonitoringService {
       );
     }
 
-    if (dto.commandType === RemoteCommandType.REMOTE_WIPE) {
+    if (
+      dto.commandType === RemoteCommandType.REMOTE_WIPE
+    ) {
       const provided = dto.confirmationCode?.trim().toUpperCase();
       if (!provided || provided !== device.deviceCode.toUpperCase()) {
         throw new BadRequestException(
           `Explicit confirmation code (${device.deviceCode}) is required to authorize REMOTE_WIPE`,
         );
       }
+    }
+
+    let authorizedMediaSessionId: string | undefined;
+    if (
+      dto.commandType === RemoteCommandType.CAPTURE_PHOTO_FRONT ||
+      dto.commandType === RemoteCommandType.CAPTURE_PHOTO_REAR ||
+      dto.commandType === RemoteCommandType.RECORD_AUDIO
+    ) {
+      this.assertOwnerConsentAndEligible(device);
+      const allowedSessionTypes =
+        dto.commandType === RemoteCommandType.RECORD_AUDIO
+          ? [MonitoringSessionType.AUDIO, MonitoringSessionType.DUAL]
+          : [MonitoringSessionType.VISUAL, MonitoringSessionType.DUAL];
+      const activeSession = await this.verifyAuthorizedCaptureSession(
+        device.id,
+        dto.sessionId,
+        allowedSessionTypes,
+        false,
+      );
+      if (!activeSession) {
+        throw new ForbiddenException(
+          'An active owner-authorized visual or audio monitoring session is required before triggering remote device capture',
+        );
+      }
+      authorizedMediaSessionId = activeSession.id;
     }
 
     const commandPayload: Record<string, unknown> = {
@@ -509,6 +536,20 @@ export class MonitoringService {
         : {}),
       ...(dto.commandType === RemoteCommandType.AUDIBLE_ALARM
         ? { alarmDurationSeconds: dto.alarmDurationSeconds ?? 30 }
+        : {}),
+      ...(authorizedMediaSessionId
+        ? {
+            sessionId: authorizedMediaSessionId,
+            indicatorRequired: true,
+            ...(dto.commandType === RemoteCommandType.RECORD_AUDIO
+              ? { recordDurationSeconds: dto.recordDurationSeconds ?? 15 }
+              : {
+                  lens:
+                    dto.commandType === RemoteCommandType.CAPTURE_PHOTO_FRONT
+                      ? CameraLens.FRONT
+                      : CameraLens.REAR,
+                }),
+          }
         : {}),
       ...(dto.commandType === RemoteCommandType.REMOTE_WIPE
         ? {

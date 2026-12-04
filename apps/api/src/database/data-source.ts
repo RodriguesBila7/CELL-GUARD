@@ -47,6 +47,7 @@ export function buildDataSourceOptions(
     ssl: useSsl ? { rejectUnauthorized: false } : false,
     extra: env.VERCEL ? { max: 5, idleTimeoutMillis: 15000 } : undefined,
     synchronize: false,
+    migrationsTransactionMode: 'each',
     logging: env.NODE_ENV === 'development',
     entities: [`${__dirname}/../modules/**/*.entity${ext}`],
     migrations: [`${__dirname}/migrations/*${ext}`],

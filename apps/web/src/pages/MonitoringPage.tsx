@@ -1,6 +1,5 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CameraLens,
   MonitoringSessionStatus,
   MonitoringSessionType,
   RemoteCommandStatus,
@@ -11,14 +10,16 @@ import {
   Activity,
   Bell,
   Camera,
+  Copy,
   Download,
   FileText,
   Lock,
   Mic,
-  MicOff,
   Radio,
+  RefreshCw,
   Shield,
   ShieldAlert,
+  Smartphone,
   Trash2,
   Volume2,
 } from 'lucide-react';
@@ -31,14 +32,6 @@ import {
   mobiguardApi,
 } from '../services/mobiguard.api';
 import { buildExternalMapLinks } from '../utils/location-services';
-import {
-  blobToDataUrl,
-  captureVideoFrameAsJpeg,
-  openAuthorizedCameraStream,
-  pickSupportedAudioMimeType,
-  startAudibleAlarmSynthesizer,
-  stopMediaStream,
-} from '../utils/media-monitoring';
 
 type MonitoringTab = 'visual' | 'audio' | 'security' | 'intelligence';
 
@@ -60,42 +53,20 @@ export function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  // Authorized session & visual capture state
+  // Authorized session & remote capture request state
   const [sessionType, setSessionType] = useState<MonitoringSessionType>(
     MonitoringSessionType.DUAL,
   );
   const [sessionDuration, setSessionDuration] = useState(15);
   const [sessionConsent, setSessionConsent] = useState(false);
-  const [lens, setLens] = useState<CameraLens>(CameraLens.FRONT);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [captureNotes, setCaptureNotes] = useState('');
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const [audioRequestSeconds, setAudioRequestSeconds] = useState(15);
 
-  // Authorized audio capture state
-  const [micActive, setMicActive] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [audioNotes, setAudioNotes] = useState('');
-  const [audioConsent, setAudioConsent] = useState(false);
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioTimerRef = useRef<number | null>(null);
-  const recordingStartRef = useRef<number>(0);
-
-  // Remote security & alarm state
+  // Remote security commands (executed remotely on the monitored phone)
   const [alarmSeconds, setAlarmSeconds] = useState(30);
-  const [alarmPlaying, setAlarmPlaying] = useState(false);
-  const alarmStopRef = useRef<{ stop: () => void } | null>(null);
   const [lockMessage, setLockMessage] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [wipeConsent, setWipeConsent] = useState(false);
   const [wipeConfirmation, setWipeConfirmation] = useState('');
-
-  // SIM check form state
-  const [simCarrier, setSimCarrier] = useState('Vodacom MZ');
-  const [simCountry, setSimCountry] = useState('MZ');
-  const [simIccid, setSimIccid] = useState('');
-  const [simPresent, setSimPresent] = useState(true);
 
   const selectedDevice = useMemo(
     () => devices.find((d) => d.id === selectedDeviceId) ?? null,
@@ -109,6 +80,11 @@ export function MonitoringPage({
       ) ?? null,
     [intel],
   );
+
+  const phoneAgentLink = useMemo(() => {
+    if (typeof window === 'undefined' || !selectedDeviceId) return '';
+    return `${window.location.origin}/?mode=phone-agent&deviceId=${selectedDeviceId}`;
+  }, [selectedDeviceId]);
 
   const loadDevices = useCallback(async () => {
     try {
@@ -124,20 +100,21 @@ export function MonitoringPage({
     }
   }, [selectedDeviceId, onSelectDevice]);
 
-  const loadIntelligence = useCallback(async (deviceId: string) => {
-    setLoading(true);
-    setError(null);
+  const loadIntelligence = useCallback(async (deviceId: string, silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await mobiguardApi.getDeviceMonitoringIntelligence(deviceId);
       setIntel(data);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao carregar inteligência do dispositivo.',
-      );
+      if (!silent) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao carregar telemetria remota do telemóvel.',
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -148,39 +125,28 @@ export function MonitoringPage({
   useEffect(() => {
     if (selectedDeviceId) {
       setDossier(null);
+      setError(null);
       void loadIntelligence(selectedDeviceId);
     }
   }, [selectedDeviceId, loadIntelligence]);
 
-  // Cleanup camera, mic, and alarm streams on unmount or device change
-  const stopCamera = useCallback(() => {
-    stopMediaStream(cameraStreamRef.current);
-    cameraStreamRef.current = null;
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-  }, []);
-
-  const cleanupAudioHardware = useCallback(() => {
-    if (audioTimerRef.current !== null) {
-      window.clearInterval(audioTimerRef.current);
-      audioTimerRef.current = null;
-    }
-    stopMediaStream(micStreamRef.current);
-    micStreamRef.current = null;
-    mediaRecorderRef.current = null;
-    setMicActive(false);
-    setRecordingSeconds(0);
-  }, []);
-
+  // Auto-refresh incoming telemetry/captures pushed from the remote phone
   useEffect(() => {
-    return () => {
-      stopCamera();
-      cleanupAudioHardware();
-      alarmStopRef.current?.stop();
-    };
-  }, [stopCamera, cleanupAudioHardware, selectedDeviceId]);
+    if (!selectedDeviceId) return;
+    const hasPendingWork = Boolean(
+      activeSession ||
+        intel?.remoteCommands.some(
+          (c) =>
+            c.status === RemoteCommandStatus.PENDING ||
+            c.status === RemoteCommandStatus.DELIVERED,
+        ),
+    );
+    const intervalMs = hasPendingWork ? 3000 : 10000;
+    const timer = window.setInterval(() => {
+      void loadIntelligence(selectedDeviceId, true);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [selectedDeviceId, activeSession, intel?.remoteCommands, loadIntelligence]);
 
   const handleStartSession = async (e: FormEvent) => {
     e.preventDefault();
@@ -196,14 +162,14 @@ export function MonitoringPage({
       });
       setSessionConsent(false);
       setInfo(
-        `Sessão ${created.sessionType} autorizada até ${new Date(created.expiresAt).toLocaleTimeString()} com indicador ${created.activeIndicator}.`,
+        `Sessão ${created.sessionType} autorizada para o telemóvel até ${new Date(created.expiresAt).toLocaleTimeString()}.`,
       );
-      await loadIntelligence(selectedDeviceId);
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Erro ao iniciar sessão autorizada.',
+          : 'Erro ao autorizar sessão remota.',
       );
     } finally {
       setBusyAction(null);
@@ -216,183 +182,11 @@ export function MonitoringPage({
     setBusyAction('session-stop');
     try {
       await mobiguardApi.stopMonitoringSession(selectedDeviceId, sessionId);
-      stopCamera();
-      setInfo('Sessão autorizada encerrada.');
-      await loadIntelligence(selectedDeviceId);
+      setInfo('Sessão remota autorizada encerrada.');
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Erro ao terminar sessão.',
-      );
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleOpenCamera = async () => {
-    setError(null);
-    stopCamera();
-    try {
-      const stream = await openAuthorizedCameraStream(lens);
-      cameraStreamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setCameraActive(true);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível aceder à câmara neste navegador.',
-      );
-    }
-  };
-
-  const handleCaptureVisual = async () => {
-    if (!selectedDeviceId || !videoRef.current || !cameraActive) return;
-    setError(null);
-    setInfo(null);
-    setBusyAction('capture-visual');
-    try {
-      const dataUrl = captureVideoFrameAsJpeg(videoRef.current, 800, 0.78);
-      const saved = await mobiguardApi.createVisualCapture(selectedDeviceId, {
-        ...(activeSession ? { sessionId: activeSession.id } : {}),
-        lens,
-        mimeType: 'image/jpeg',
-        dataUrl,
-        consentConfirmed: true,
-        indicatorDisplayed: true,
-        capturedAt: new Date().toISOString(),
-        ...(captureNotes.trim() ? { notes: captureNotes.trim() } : {}),
-      });
-      setCaptureNotes('');
-      setInfo(
-        `Captura ${saved.lens} registada (${Math.round(saved.fileSizeBytes / 1024)} KB).`,
-      );
-      await loadIntelligence(selectedDeviceId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Erro ao guardar captura visual.',
-      );
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleStartAudioRecording = async () => {
-    if (!selectedDeviceId) return;
-    if (!activeSession && !audioConsent) {
-      setError(
-        'Confirme o consentimento explícito ou inicie uma sessão autorizada antes de gravar áudio.',
-      );
-      return;
-    }
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === 'undefined'
-    ) {
-      setError('Este navegador não suporta gravação de áudio MediaRecorder.');
-      return;
-    }
-
-    setError(null);
-    setInfo(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = pickSupportedAudioMimeType();
-      const recorder = new MediaRecorder(stream, { mimeType });
-      const chunks: BlobPart[] = [];
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      recorder.onstop = () => {
-        const elapsedSeconds = Math.max(
-          1,
-          Math.round((Date.now() - recordingStartRef.current) / 1000),
-        );
-        const blob = new Blob(chunks, { type: mimeType });
-        cleanupAudioHardware();
-
-        void (async () => {
-          setBusyAction('upload-audio');
-          try {
-            const dataUrl = await blobToDataUrl(blob);
-            const saved = await mobiguardApi.createAudioCapture(
-              selectedDeviceId,
-              {
-                ...(activeSession ? { sessionId: activeSession.id } : {}),
-                mimeType: mimeType.split(';')[0] || 'audio/webm',
-                durationSeconds: Math.min(180, elapsedSeconds),
-                dataUrl,
-                consentConfirmed: true,
-                indicatorDisplayed: true,
-                capturedAt: new Date().toISOString(),
-                ...(audioNotes.trim() ? { notes: audioNotes.trim() } : {}),
-              },
-            );
-            setAudioNotes('');
-            setInfo(
-              `Áudio autorizado guardado (${saved.durationSeconds}s, ${Math.round(saved.fileSizeBytes / 1024)} KB).`,
-            );
-            await loadIntelligence(selectedDeviceId);
-          } catch (err) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : 'Erro ao enviar gravação de áudio.',
-            );
-          } finally {
-            setBusyAction(null);
-          }
-        })();
-      };
-
-      micStreamRef.current = stream;
-      mediaRecorderRef.current = recorder;
-      recordingStartRef.current = Date.now();
-      setMicActive(true);
-      setRecordingSeconds(0);
-      audioTimerRef.current = window.setInterval(() => {
-        setRecordingSeconds(
-          Math.max(0, Math.round((Date.now() - recordingStartRef.current) / 1000)),
-        );
-      }, 1000);
-      recorder.start();
-    } catch (err) {
-      cleanupAudioHardware();
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível ativar o microfone neste navegador.',
-      );
-    }
-  };
-
-  const handleStopAudioRecording = () => {
-    if (
-      mediaRecorderRef.current &&
-      mediaRecorderRef.current.state !== 'inactive'
-    ) {
-      mediaRecorderRef.current.stop();
-    } else {
-      cleanupAudioHardware();
-    }
-  };
-
-  const handleDeleteCapture = async (captureId: string) => {
-    if (!selectedDeviceId) return;
-    setError(null);
-    setBusyAction(captureId);
-    try {
-      await mobiguardApi.deleteMediaCapture(selectedDeviceId, captureId);
-      setInfo('Registo de média eliminado e auditado.');
-      await loadIntelligence(selectedDeviceId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Erro ao eliminar registo.',
       );
     } finally {
       setBusyAction(null);
@@ -405,6 +199,8 @@ export function MonitoringPage({
       lockMessage?: string;
       contactPhone?: string;
       alarmDurationSeconds?: number;
+      recordDurationSeconds?: number;
+      sessionId?: string;
       confirmationCode?: string;
     } = {},
   ) => {
@@ -424,35 +220,35 @@ export function MonitoringPage({
       if (commandType === RemoteCommandType.LOCK_SCREEN_MESSAGE) {
         setLockMessage('');
       }
-      setInfo(`Comando ${cmd.commandType} emitido (estado: ${cmd.status}).`);
-      await loadIntelligence(selectedDeviceId);
+      setInfo(
+        `Ordem ${cmd.commandType} enviada para a fila segura do telemóvel (${cmd.status}).`,
+      );
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Erro ao emitir comando remoto.',
+          : 'Erro ao enviar comando para o telemóvel.',
       );
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleToggleLocalSiren = () => {
+  const handleDeleteCapture = async (captureId: string) => {
+    if (!selectedDeviceId) return;
     setError(null);
-    if (alarmPlaying) {
-      alarmStopRef.current?.stop();
-      alarmStopRef.current = null;
-      setAlarmPlaying(false);
-      return;
-    }
+    setBusyAction(captureId);
     try {
-      alarmStopRef.current = startAudibleAlarmSynthesizer(alarmSeconds, () => {
-        setAlarmPlaying(false);
-        alarmStopRef.current = null;
-      });
-      setAlarmPlaying(true);
+      await mobiguardApi.deleteMediaCapture(selectedDeviceId, captureId);
+      setInfo('Captura remota eliminada e auditada.');
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao tocar alarme.');
+      setError(
+        err instanceof Error ? err.message : 'Erro ao eliminar captura.',
+      );
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -462,41 +258,11 @@ export function MonitoringPage({
     try {
       await mobiguardApi.cancelRemoteCommand(selectedDeviceId, commandId);
       setInfo('Comando pendente cancelado.');
-      await loadIntelligence(selectedDeviceId);
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Erro ao cancelar comando.',
       );
-    }
-  };
-
-  const handleReportSim = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedDeviceId) return;
-    setError(null);
-    setInfo(null);
-    setBusyAction('sim-check');
-    try {
-      const res = await mobiguardApi.reportSimTelemetry(selectedDeviceId, {
-        simSlotIndex: 0,
-        carrierName: simCarrier,
-        ...(simCountry.trim() ? { countryIso: simCountry.trim() } : {}),
-        ...(simPresent ? { iccid: simIccid } : {}),
-        simPresent,
-      });
-      setSimIccid('');
-      setInfo(
-        res.simChanged
-          ? `ALERTA DE TROCA DE SIM: ${res.profile.carrierName} (${res.profile.iccidMasked}).`
-          : `Baseline SIM verificada: ${res.profile.carrierName} (${res.profile.iccidMasked}).`,
-      );
-      await loadIntelligence(selectedDeviceId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Erro ao verificar cartão SIM.',
-      );
-    } finally {
-      setBusyAction(null);
     }
   };
 
@@ -511,8 +277,8 @@ export function MonitoringPage({
       setIntel(updated);
       setInfo(
         updated.evaluationResult?.connectionAlertCreated
-          ? 'Avaliação concluída: foi gerado um alerta de perda de conexão.'
-          : 'Avaliação de conexão e segurança atualizada.',
+          ? 'Avaliação concluída: alerta de perda de conexão gerado.'
+          : 'Estado de conexão do telemóvel avaliado.',
       );
     } catch (err) {
       setError(
@@ -531,7 +297,7 @@ export function MonitoringPage({
     setError(null);
     try {
       await mobiguardApi.updateSecurityAlert(selectedDeviceId, alertId, status);
-      await loadIntelligence(selectedDeviceId);
+      await loadIntelligence(selectedDeviceId, true);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Erro ao atualizar alerta.',
@@ -548,10 +314,10 @@ export function MonitoringPage({
         await mobiguardApi.getMonitoringIncidentReport(selectedDeviceId);
       setDossier(data);
       setTab('intelligence');
-      setInfo('Relatório avançado de incidente gerado e registado em auditoria.');
+      setInfo('Dossiê de incidente gerado com todos os registos do telemóvel.');
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Erro ao gerar relatório.',
+        err instanceof Error ? err.message : 'Erro ao gerar dossiê.',
       );
     } finally {
       setBusyAction(null);
@@ -571,6 +337,18 @@ export function MonitoringPage({
     URL.revokeObjectURL(url);
   };
 
+  const handleCopyAgentLink = async () => {
+    if (!phoneAgentLink) return;
+    try {
+      await navigator.clipboard.writeText(phoneAgentLink);
+      setInfo(
+        'Ligação do Agente copiada. Abra este link diretamente no telemóvel a monitorizar.',
+      );
+    } catch {
+      setInfo(`Abra no telemóvel monitorado: ${phoneAgentLink}`);
+    }
+  };
+
   const latestLoc = intel?.locationIntelligence.latestLocation ?? null;
   const mapLinks = latestLoc
     ? buildExternalMapLinks(
@@ -580,22 +358,33 @@ export function MonitoringPage({
       )
     : null;
 
-  const isVisualAuthorized =
-    cameraActive ||
+  const canTriggerVisual =
     activeSession?.sessionType === MonitoringSessionType.VISUAL ||
     activeSession?.sessionType === MonitoringSessionType.DUAL;
-  const isAudioAuthorized =
-    micActive ||
+  const canTriggerAudio =
     activeSession?.sessionType === MonitoringSessionType.AUDIO ||
     activeSession?.sessionType === MonitoringSessionType.DUAL;
+
+  const pendingMediaCommands = useMemo(
+    () =>
+      (intel?.remoteCommands ?? []).filter(
+        (c) =>
+          (c.commandType === RemoteCommandType.CAPTURE_PHOTO_FRONT ||
+            c.commandType === RemoteCommandType.CAPTURE_PHOTO_REAR ||
+            c.commandType === RemoteCommandType.RECORD_AUDIO) &&
+          (c.status === RemoteCommandStatus.PENDING ||
+            c.status === RemoteCommandStatus.DELIVERED),
+      ),
+    [intel?.remoteCommands],
+  );
 
   return (
     <div>
       <div className="mg-page-header">
         <div>
-          <h1 className="mg-page-title">Monitorização & Segurança Avançada</h1>
+          <h1 className="mg-page-title">Consola Remota do Telemóvel</h1>
           <p className="mg-page-subtitle">
-            Câmara e áudio mediante consentimento explícito, comandos remotos, análise SIM e relatórios de incidentes
+            Envie ordens autorizadas e visualize capturas, áudio, bloqueio e telemetria SIM vindas do telemóvel monitorado
           </p>
         </div>
 
@@ -619,6 +408,17 @@ export function MonitoringPage({
           <button
             type="button"
             className="mg-btn mg-btn-secondary"
+            disabled={!selectedDeviceId}
+            onClick={() =>
+              selectedDeviceId && void loadIntelligence(selectedDeviceId)
+            }
+          >
+            <RefreshCw size={14} />
+            Atualizar
+          </button>
+          <button
+            type="button"
+            className="mg-btn mg-btn-secondary"
             disabled={!selectedDeviceId || busyAction === 'evaluate'}
             onClick={() => void handleEvaluateIntelligence()}
           >
@@ -632,78 +432,44 @@ export function MonitoringPage({
             onClick={() => void handleGenerateDossier()}
           >
             <FileText size={14} />
-            Relatório de Incidente
+            Dossiê Incidente
           </button>
         </div>
       </div>
 
       <div className="mg-alert mg-alert-info">
-        <strong>Nota técnica e ética:</strong> o IMEI sozinho não ativa câmara, microfone nem bloqueio remoto. Estas ferramentas exigem aplicação MobiGuard previamente instalada, permissões concedidas e autorização visível do proprietário (sem acesso oculto).
+        <strong>Execução remota no telemóvel:</strong> este computador funciona apenas como central de comando. Todas as capturas de câmara, gravações de áudio, alarme, bloqueio e leitura SIM correm <strong>exclusivamente no telemóvel monitorado</strong> com a app MobiGuard (Android nativo ou Agente do Telemóvel vinculado) e indicadores visíveis ativos.
       </div>
 
       {error && <div className="mg-alert mg-alert-error">{error}</div>}
       {info && <div className="mg-alert mg-alert-success">{info}</div>}
 
-      {/* Visible hardware & session indicators */}
-      {(isVisualAuthorized || isAudioAuthorized) && (
-        <div
-          className="mg-alert mg-alert-error"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {isVisualAuthorized && (
-              <span className="mg-badge mg-badge-red">
-                <Camera size={13} />
-                CÂMARA ACTIVA (SESSÃO AUTORIZADA)
-              </span>
-            )}
-            {isAudioAuthorized && (
-              <span className="mg-badge mg-badge-red">
-                <Mic size={13} />
-                MICROFONE ACTIVO {micActive ? `(${recordingSeconds}s)` : ''}
-              </span>
-            )}
-            {activeSession && (
-              <span style={{ fontSize: 12 }}>
-                Expira às {new Date(activeSession.expiresAt).toLocaleTimeString()}
-              </span>
-            )}
-          </div>
-          {activeSession && (
-            <button
-              type="button"
-              className="mg-btn mg-btn-secondary"
-              onClick={() => void handleStopSession(activeSession.id)}
-            >
-              Encerrar Sessão Autorizada
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Pillar 1 quick intelligence summary */}
-      {intel && (
+      {/* Device pairing / connection banner */}
+      {selectedDeviceId && (
         <div className="mg-panel">
           <div
             className="mg-toolbar"
-            style={{ justifyContent: 'space-between' }}
+            style={{ justifyContent: 'space-between', marginBottom: 10 }}
           >
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <strong>{intel.device.brand} {intel.device.model}</strong>
-              <code>{intel.device.deviceCode}</code>
-              <StatusBadge status={intel.device.businessStatus} />
-              <StatusBadge status={intel.connectionHealth.connectivityStatus} />
-              {intel.connectionHealth.isConnectionLost && (
-                <span className="mg-badge mg-badge-red">PERDA DE CONEXÃO</span>
+              <Smartphone size={16} color="#1d4ed8" />
+              <strong>{intel?.device.brand} {intel?.device.model}</strong>
+              <code>{intel?.device.deviceCode ?? selectedDevice?.deviceCode}</code>
+              {intel && <StatusBadge status={intel.device.businessStatus} />}
+              {intel && (
+                <StatusBadge status={intel.connectionHealth.connectivityStatus} />
               )}
-              {intel.simProfiles.some((s) => s.changeDetectedCount > 0) && (
-                <span className="mg-badge mg-badge-red">TROCA DE SIM DETETADA</span>
+              {intel?.device.activeKey ? (
+                <span className="mg-badge mg-badge-green">
+                  Agente Criptográfico Activo (v{intel.device.activeKey.keyVersion})
+                </span>
+              ) : (
+                <span className="mg-badge mg-badge-amber">
+                  Aguarda vinculação do agente no telemóvel
+                </span>
+              )}
+              {intel?.connectionHealth.isConnectionLost && (
+                <span className="mg-badge mg-badge-red">PERDA DE CONEXÃO</span>
               )}
             </div>
 
@@ -735,10 +501,71 @@ export function MonitoringPage({
               </button>
             </div>
           </div>
+
+          <div
+            className="mg-toolbar"
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 6,
+              padding: '8px 12px',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#334155' }}>
+              <strong>Vincular o telemóvel a monitorizar:</strong> use a app Android MobiGuard instalada no smartphone ou abra este link diretamente no telemóvel alvo:{' '}
+              <code>{phoneAgentLink}</code>
+            </div>
+            <button
+              type="button"
+              className="mg-btn mg-btn-secondary"
+              onClick={() => void handleCopyAgentLink()}
+            >
+              <Copy size={13} />
+              Copiar Link do Telemóvel
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Module tabs */}
+      {activeSession && (
+        <div
+          className="mg-alert mg-alert-error"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {canTriggerVisual && (
+              <span className="mg-badge mg-badge-red">
+                <Camera size={13} /> SESSÃO VISUAL AUTORIZADA NO TELEMÓVEL
+              </span>
+            )}
+            {canTriggerAudio && (
+              <span className="mg-badge mg-badge-red">
+                <Mic size={13} /> SESSÃO ÁUDIO AUTORIZADA NO TELEMÓVEL
+              </span>
+            )}
+            <span style={{ fontSize: 12 }}>
+              Expira às {new Date(activeSession.expiresAt).toLocaleTimeString()} ·{' '}
+              Pendentes no telemóvel: {pendingMediaCommands.length}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="mg-btn mg-btn-secondary"
+            onClick={() => void handleStopSession(activeSession.id)}
+          >
+            Encerrar Sessão no Telemóvel
+          </button>
+        </div>
+      )}
+
+      {/* Console Subtabs */}
       <div className="mg-toolbar" style={{ marginBottom: 16 }}>
         <div className="mg-seg-group">
           <button
@@ -746,14 +573,14 @@ export function MonitoringPage({
             className={`mg-seg-btn ${tab === 'visual' ? 'active' : ''}`}
             onClick={() => setTab('visual')}
           >
-            Câmara Autorizada ({intel?.visualCaptures.length ?? 0})
+            Câmara do Telemóvel ({intel?.visualCaptures.length ?? 0})
           </button>
           <button
             type="button"
             className={`mg-seg-btn ${tab === 'audio' ? 'active' : ''}`}
             onClick={() => setTab('audio')}
           >
-            Módulo de Áudio ({intel?.audioCaptures.length ?? 0})
+            Áudio do Telemóvel ({intel?.audioCaptures.length ?? 0})
           </button>
           <button
             type="button"
@@ -767,22 +594,28 @@ export function MonitoringPage({
             className={`mg-seg-btn ${tab === 'intelligence' ? 'active' : ''}`}
             onClick={() => setTab('intelligence')}
           >
-            Inteligência SIM, Alertas & Relatório ({intel?.alerts.filter((a) => a.status === SecurityAlertStatus.OPEN).length ?? 0})
+            SIM, Alertas & Dossiê ({intel?.alerts.filter((a) => a.status === SecurityAlertStatus.OPEN).length ?? 0})
           </button>
         </div>
       </div>
 
-      {loading && <div className="mg-alert mg-alert-info">A atualizar telemetria de segurança...</div>}
+      {loading && (
+        <div className="mg-alert mg-alert-info">
+          A sincronizar telemetria do telemóvel monitorado...
+        </div>
+      )}
 
-      {/* TAB 1: AUTHORIZED VISUAL MONITORING */}
+      {/* TAB 1: REMOTE PHONE CAMERA */}
       {tab === 'visual' && (
         <div>
           <div className="mg-panel">
-            <h2 className="mg-panel-title">Autorização de Sessão Visual / Áudio</h2>
+            <h2 className="mg-panel-title">
+              1. Autorizar Sessão Remota no Telemóvel
+            </h2>
             <form onSubmit={(e) => void handleStartSession(e)}>
               <div className="mg-form-grid">
                 <div className="mg-field">
-                  <label className="mg-label">Tipo de sessão autorizada</label>
+                  <label className="mg-label">Permissão de sessão remota</label>
                   <select
                     className="mg-select"
                     value={sessionType}
@@ -791,18 +624,18 @@ export function MonitoringPage({
                     }
                   >
                     <option value={MonitoringSessionType.DUAL}>
-                      DUAL (Câmara + Microfone)
+                      DUAL (Câmara + Microfone do Telemóvel)
                     </option>
                     <option value={MonitoringSessionType.VISUAL}>
-                      VISUAL (Apenas Câmara)
+                      VISUAL (Apenas Câmara do Telemóvel)
                     </option>
                     <option value={MonitoringSessionType.AUDIO}>
-                      AUDIO (Apenas Microfone)
+                      AUDIO (Apenas Microfone do Telemóvel)
                     </option>
                   </select>
                 </div>
                 <div className="mg-field">
-                  <label className="mg-label">Validade (minutos)</label>
+                  <label className="mg-label">Janela autorizada</label>
                   <select
                     className="mg-select"
                     value={sessionDuration}
@@ -830,7 +663,7 @@ export function MonitoringPage({
                   onChange={(e) => setSessionConsent(e.target.checked)}
                 />
                 <span>
-                  Autorizo de forma explícita a abertura desta sessão transparente com indicador visível ativo para recuperação do meu dispositivo.
+                  Autorizo explicitamente o telemóvel selecionado a responder a pedidos visuais/áudio com indicador visível ativo no ecrã do telemóvel.
                 </span>
               </label>
               <button
@@ -842,135 +675,74 @@ export function MonitoringPage({
                   busyAction === 'session-start'
                 }
               >
-                Autorizar Sessão no Dispositivo
+                Abrir Sessão Autorizada para o Telemóvel
               </button>
             </form>
           </div>
 
           <div className="mg-panel">
-            <div
-              className="mg-toolbar"
-              style={{ justifyContent: 'space-between', marginBottom: 12 }}
-            >
-              <h2 className="mg-panel-title" style={{ margin: 0 }}>
-                Captura Frontal / Traseira com Indicador Visível
-              </h2>
-              <div className="mg-seg-group">
-                <button
-                  type="button"
-                  className={`mg-seg-btn ${lens === CameraLens.FRONT ? 'active' : ''}`}
-                  onClick={() => setLens(CameraLens.FRONT)}
-                >
-                  Câmara Frontal
-                </button>
-                <button
-                  type="button"
-                  className={`mg-seg-btn ${lens === CameraLens.REAR ? 'active' : ''}`}
-                  onClick={() => setLens(CameraLens.REAR)}
-                >
-                  Câmara Traseira
-                </button>
-              </div>
-            </div>
-
-            <div className="mg-form-grid">
-              <div>
-                <div
-                  style={{
-                    background: '#0f172a',
-                    borderRadius: 6,
-                    minHeight: 220,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    position: 'relative',
-                    overflow: 'hidden',
-                  }}
-                >
-                  {cameraActive && (
-                    <span
-                      className="mg-badge mg-badge-red"
-                      style={{ position: 'absolute', top: 10, left: 10, zIndex: 2 }}
-                    >
-                      <Camera size={12} /> CÂMARA {lens} ACTIVA
-                    </span>
-                  )}
-                  <video
-                    ref={videoRef}
-                    muted
-                    playsInline
-                    style={{
-                      width: '100%',
-                      maxHeight: 260,
-                      objectFit: 'cover',
-                      display: cameraActive ? 'block' : 'none',
-                    }}
-                  />
-                  {!cameraActive && (
-                    <span style={{ color: '#94a3b8', fontSize: 13 }}>
-                      Pré-visualização inativa. Clique em &quot;Ativar Câmara Autorizada&quot; neste dispositivo ou receba capturas do agente móvel.
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <div className="mg-field">
-                  <label className="mg-label">Nota da captura (opcional)</label>
-                  <input
-                    className="mg-input"
-                    value={captureNotes}
-                    onChange={(e) => setCaptureNotes(e.target.value)}
-                    placeholder="Ex.: Verificação visual de recuperação"
-                  />
-                </div>
-                <div className="mg-toolbar">
-                  {!cameraActive ? (
-                    <button
-                      type="button"
-                      className="mg-btn mg-btn-secondary"
-                      onClick={() => void handleOpenCamera()}
-                    >
-                      <Camera size={14} />
-                      Ativar Câmara Autorizada
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="mg-btn mg-btn-primary"
-                        disabled={busyAction === 'capture-visual'}
-                        onClick={() => void handleCaptureVisual()}
-                      >
-                        Capturar Fotografia ({lens})
-                      </button>
-                      <button
-                        type="button"
-                        className="mg-btn mg-btn-secondary"
-                        onClick={stopCamera}
-                      >
-                        Desligar Câmara
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
+            <h2 className="mg-panel-title">
+              2. Solicitar Captura na Câmara do Telemóvel
+            </h2>
+            <p className="mg-hint" style={{ marginBottom: 12 }}>
+              O pedido é colocado na fila segura do telemóvel monitorado. O smartphone ativa o indicador visível, fotografa com a lente escolhida e envia a imagem cifrada por HTTPS para este painel.
+            </p>
+            <div className="mg-toolbar">
+              <button
+                type="button"
+                className="mg-btn mg-btn-primary"
+                disabled={
+                  !selectedDeviceId ||
+                  !canTriggerVisual ||
+                  busyAction === RemoteCommandType.CAPTURE_PHOTO_FRONT
+                }
+                onClick={() =>
+                  void handleCommand(RemoteCommandType.CAPTURE_PHOTO_FRONT, {
+                    sessionId: activeSession?.id,
+                  })
+                }
+              >
+                <Camera size={14} />
+                Solicitar Câmara Frontal no Telemóvel
+              </button>
+              <button
+                type="button"
+                className="mg-btn mg-btn-secondary"
+                disabled={
+                  !selectedDeviceId ||
+                  !canTriggerVisual ||
+                  busyAction === RemoteCommandType.CAPTURE_PHOTO_REAR
+                }
+                onClick={() =>
+                  void handleCommand(RemoteCommandType.CAPTURE_PHOTO_REAR, {
+                    sessionId: activeSession?.id,
+                  })
+                }
+              >
+                <Camera size={14} />
+                Solicitar Câmara Traseira no Telemóvel
+              </button>
+              {!canTriggerVisual && (
+                <span style={{ fontSize: 12, color: '#b45309' }}>
+                  Abra primeiro uma sessão VISUAL ou DUAL acima.
+                </span>
+              )}
             </div>
           </div>
 
           <div className="mg-panel">
             <h2 className="mg-panel-title">
-              Histórico de Capturas Visuais ({intel?.visualCaptures.length ?? 0})
+              Capturas Recebidas do Telemóvel ({intel?.visualCaptures.length ?? 0})
             </h2>
             <div className="mg-table-wrap">
               <table className="mg-table">
                 <thead>
                   <tr>
-                    <th>Pré-visualização</th>
+                    <th>Imagem do Telemóvel</th>
                     <th>Data & Hora</th>
-                    <th>Câmara</th>
+                    <th>Lente</th>
                     <th>Tamanho / SHA-256</th>
-                    <th>Nota</th>
+                    <th>Origem / Nota</th>
                     <th>Acções</th>
                   </tr>
                 </thead>
@@ -978,7 +750,7 @@ export function MonitoringPage({
                   {!intel || intel.visualCaptures.length === 0 ? (
                     <tr>
                       <td colSpan={6} style={{ color: '#475569' }}>
-                        Nenhuma captura visual registada para este equipamento.
+                        Ainda não foram recebidas fotografias do telemóvel monitorado.
                       </td>
                     </tr>
                   ) : (
@@ -987,10 +759,10 @@ export function MonitoringPage({
                         <td>
                           <img
                             src={cap.dataUrl}
-                            alt={`Captura ${cap.lens ?? ''}`}
+                            alt={`Captura remota ${cap.lens ?? ''}`}
                             style={{
-                              width: 88,
-                              height: 60,
+                              width: 96,
+                              height: 64,
                               objectFit: 'cover',
                               borderRadius: 4,
                               border: '1px solid #cbd5e1',
@@ -1005,7 +777,7 @@ export function MonitoringPage({
                           {Math.round(cap.fileSizeBytes / 1024)} KB ·{' '}
                           <code>{cap.checksumSha256.slice(0, 10)}</code>
                         </td>
-                        <td>{cap.notes ?? '—'}</td>
+                        <td>{cap.notes ?? 'Recebida do agente no telemóvel'}</td>
                         <td>
                           <div className="mg-row-actions">
                             <a
@@ -1035,7 +807,7 @@ export function MonitoringPage({
         </div>
       )}
 
-      {/* TAB 2: AUTHORIZED AUDIO MODULE */}
+      {/* TAB 2: REMOTE PHONE AUDIO */}
       {tab === 'audio' && (
         <div>
           <div className="mg-panel">
@@ -1044,68 +816,57 @@ export function MonitoringPage({
               style={{ justifyContent: 'space-between', marginBottom: 12 }}
             >
               <h2 className="mg-panel-title" style={{ margin: 0 }}>
-                Gravação de Áudio com Autorização Explícita
+                Solicitar Gravação ao Microfone do Telemóvel
               </h2>
               <span
-                className={`mg-badge ${micActive ? 'mg-badge-red' : 'mg-badge-neutral'}`}
+                className={`mg-badge ${
+                  canTriggerAudio ? 'mg-badge-green' : 'mg-badge-neutral'
+                }`}
               >
-                {micActive ? <Mic size={13} /> : <MicOff size={13} />}
-                {micActive
-                  ? `MICROFONE ACTIVO — ${recordingSeconds}s`
-                  : 'Microfone inativo'}
+                <Mic size={13} />
+                {canTriggerAudio
+                  ? 'Sessão áudio autorizada ativa no telemóvel'
+                  : 'Requer sessão AUDIO ou DUAL autorizada'}
               </span>
             </div>
 
-            <div className="mg-field">
-              <label className="mg-label">Descrição da gravação (opcional)</label>
-              <input
-                className="mg-input"
-                value={audioNotes}
-                onChange={(e) => setAudioNotes(e.target.value)}
-                placeholder="Ex.: Registo áudio ambiente autorizado"
-              />
-            </div>
-
-            {!activeSession && (
-              <label
-                style={{
-                  display: 'flex',
-                  gap: 8,
-                  alignItems: 'center',
-                  marginBottom: 12,
-                  fontSize: 13,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={audioConsent}
-                  onChange={(e) => setAudioConsent(e.target.checked)}
-                />
-                <span>
-                  Confirmo autorização explícita do proprietário para gravar áudio com indicador de microfone ativo visível.
-                </span>
-              </label>
-            )}
-
             <div className="mg-toolbar">
-              {!micActive ? (
+              <select
+                className="mg-select"
+                style={{ width: 170 }}
+                value={audioRequestSeconds}
+                onChange={(e) => setAudioRequestSeconds(Number(e.target.value))}
+              >
+                <option value={10}>10 segundos</option>
+                <option value={15}>15 segundos</option>
+                <option value={30}>30 segundos</option>
+                <option value={60}>60 segundos</option>
+              </select>
+              <button
+                type="button"
+                className="mg-btn mg-btn-primary"
+                disabled={
+                  !selectedDeviceId ||
+                  !canTriggerAudio ||
+                  busyAction === RemoteCommandType.RECORD_AUDIO
+                }
+                onClick={() =>
+                  void handleCommand(RemoteCommandType.RECORD_AUDIO, {
+                    sessionId: activeSession?.id,
+                    recordDurationSeconds: audioRequestSeconds,
+                  })
+                }
+              >
+                <Mic size={14} />
+                Solicitar Gravação no Telemóvel ({audioRequestSeconds}s)
+              </button>
+              {!canTriggerAudio && (
                 <button
                   type="button"
-                  className="mg-btn mg-btn-primary"
-                  disabled={!selectedDeviceId || busyAction === 'upload-audio'}
-                  onClick={() => void handleStartAudioRecording()}
+                  className="mg-btn mg-btn-secondary"
+                  onClick={() => setTab('visual')}
                 >
-                  <Mic size={14} />
-                  Iniciar Gravação Autorizada
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="mg-btn mg-btn-danger"
-                  onClick={handleStopAudioRecording}
-                >
-                  <MicOff size={14} />
-                  Parar & Guardar Áudio ({recordingSeconds}s)
+                  Autorizar Sessão AUDIO / DUAL
                 </button>
               )}
             </div>
@@ -1113,7 +874,7 @@ export function MonitoringPage({
 
           <div className="mg-panel">
             <h2 className="mg-panel-title">
-              Histórico de Sessões & Registos de Áudio ({intel?.audioCaptures.length ?? 0})
+              Gravações Recebidas do Telemóvel ({intel?.audioCaptures.length ?? 0})
             </h2>
             <div className="mg-table-wrap">
               <table className="mg-table">
@@ -1121,7 +882,7 @@ export function MonitoringPage({
                   <tr>
                     <th>Data & Hora</th>
                     <th>Reprodução</th>
-                    <th>Duração / Formato</th>
+                    <th>Duração / Tamanho</th>
                     <th>Nota</th>
                     <th>Acções</th>
                   </tr>
@@ -1130,7 +891,7 @@ export function MonitoringPage({
                   {!intel || intel.audioCaptures.length === 0 ? (
                     <tr>
                       <td colSpan={5} style={{ color: '#475569' }}>
-                        Nenhuma gravação de áudio registada para este dispositivo.
+                        Ainda não foram recebidos clipes de áudio do telemóvel monitorado.
                       </td>
                     </tr>
                   ) : (
@@ -1149,7 +910,7 @@ export function MonitoringPage({
                           {clip.durationSeconds ?? '—'}s ·{' '}
                           {Math.round(clip.fileSizeBytes / 1024)} KB
                         </td>
-                        <td>{clip.notes ?? '—'}</td>
+                        <td>{clip.notes ?? 'Gravado remotamente no telemóvel'}</td>
                         <td>
                           <div className="mg-row-actions">
                             <a
@@ -1179,25 +940,33 @@ export function MonitoringPage({
         </div>
       )}
 
-      {/* TAB 3: REMOTE SECURITY */}
+      {/* TAB 3: REMOTE PHONE SECURITY */}
       {tab === 'security' && (
         <div>
           <div className="mg-panel">
-            <h2 className="mg-panel-title">Ações de Segurança Remota</h2>
+            <h2 className="mg-panel-title">
+              Ordens de Segurança Remota para o Telemóvel
+            </h2>
             <div className="mg-toolbar" style={{ marginBottom: 16 }}>
               <button
                 type="button"
                 className="mg-btn mg-btn-primary"
-                disabled={!selectedDeviceId || busyAction === RemoteCommandType.REMOTE_LOCK}
+                disabled={
+                  !selectedDeviceId ||
+                  busyAction === RemoteCommandType.REMOTE_LOCK
+                }
                 onClick={() => void handleCommand(RemoteCommandType.REMOTE_LOCK)}
               >
                 <Lock size={14} />
-                Bloqueio Remoto
+                Bloqueio Remoto no Telemóvel
               </button>
               <button
                 type="button"
                 className="mg-btn mg-btn-secondary"
-                disabled={!selectedDeviceId || busyAction === RemoteCommandType.DATA_PROTECTION}
+                disabled={
+                  !selectedDeviceId ||
+                  busyAction === RemoteCommandType.DATA_PROTECTION
+                }
                 onClick={() =>
                   void handleCommand(RemoteCommandType.DATA_PROTECTION)
                 }
@@ -1209,11 +978,13 @@ export function MonitoringPage({
 
             <div className="mg-form-grid">
               <div className="mg-field">
-                <label className="mg-label">Alarme Sonoro (duração em segundos)</label>
+                <label className="mg-label">
+                  Alarme Sonoro Remoto no Telemóvel (segundos)
+                </label>
                 <div className="mg-toolbar">
                   <select
                     className="mg-select"
-                    style={{ width: 130 }}
+                    style={{ width: 140 }}
                     value={alarmSeconds}
                     onChange={(e) => setAlarmSeconds(Number(e.target.value))}
                   >
@@ -1233,20 +1004,15 @@ export function MonitoringPage({
                     }
                   >
                     <Volume2 size={14} />
-                    Enviar Alarme Remoto
-                  </button>
-                  <button
-                    type="button"
-                    className={`mg-btn ${alarmPlaying ? 'mg-btn-danger' : 'mg-btn-secondary'}`}
-                    onClick={handleToggleLocalSiren}
-                  >
-                    {alarmPlaying ? 'Parar Sirene Local' : 'Tocar Sirene Local'}
+                    Tocar Alarme no Telemóvel
                   </button>
                 </div>
               </div>
 
               <div className="mg-field">
-                <label className="mg-label">Mensagem Personalizada no Ecrã</label>
+                <label className="mg-label">
+                  Mensagem Personalizada no Ecrã do Telemóvel
+                </label>
                 <input
                   className="mg-input"
                   value={lockMessage}
@@ -1277,7 +1043,7 @@ export function MonitoringPage({
                       )
                     }
                   >
-                    Exibir Mensagem no Ecrã
+                    Mostrar Mensagem no Telemóvel
                   </button>
                 </div>
               </div>
@@ -1289,10 +1055,10 @@ export function MonitoringPage({
             style={{ borderColor: '#fecaca', background: '#fffbfb' }}
           >
             <h2 className="mg-panel-title" style={{ color: '#991b1b' }}>
-              Apagamento Remoto (Com Confirmação Obrigatória)
+              Apagamento Remoto do Telemóvel (Com Confirmação)
             </h2>
             <p className="mg-hint" style={{ marginBottom: 10 }}>
-              A eliminação remota apaga dados do utilizador apenas quando o dispositivo tiver o agente MobiGuard ativo com privilégios de Administrador de Dispositivo ou Android Enterprise / Zero-Touch.
+              A ordem é executada apenas no telemóvel monitorado quando a app MobiGuard possui privilégios de Administrador de Dispositivo ou Android Enterprise / Zero-Touch.
             </p>
             <label
               style={{
@@ -1309,7 +1075,8 @@ export function MonitoringPage({
                 onChange={(e) => setWipeConsent(e.target.checked)}
               />
               <span>
-                Compreendo que esta ação é irreversível após execução pelo agente do dispositivo.
+                Confirmo o apagamento remoto irreversível no equipamento{' '}
+                {selectedDevice?.deviceCode}.
               </span>
             </label>
             <div className="mg-toolbar">
@@ -1340,22 +1107,22 @@ export function MonitoringPage({
                 }
               >
                 <ShieldAlert size={14} />
-                Confirmar Apagamento Remoto
+                Enviar Ordem de Apagamento
               </button>
             </div>
           </div>
 
           <div className="mg-panel">
             <h2 className="mg-panel-title">
-              Histórico de Comandos Remotos ({intel?.remoteCommands.length ?? 0})
+              Fila & Confirmações de Execução pelo Telemóvel ({intel?.remoteCommands.length ?? 0})
             </h2>
             <div className="mg-table-wrap">
               <table className="mg-table">
                 <thead>
                   <tr>
-                    <th>Comando</th>
-                    <th>Estado</th>
-                    <th>Detalhes</th>
+                    <th>Ordem</th>
+                    <th>Estado no Telemóvel</th>
+                    <th>Parâmetros</th>
                     <th>Emissão</th>
                     <th>Acções</th>
                   </tr>
@@ -1364,7 +1131,7 @@ export function MonitoringPage({
                   {!intel || intel.remoteCommands.length === 0 ? (
                     <tr>
                       <td colSpan={5} style={{ color: '#475569' }}>
-                        Nenhum comando emitido para este dispositivo.
+                        Nenhuma ordem remota emitida para este telemóvel.
                       </td>
                     </tr>
                   ) : (
@@ -1375,6 +1142,11 @@ export function MonitoringPage({
                         </td>
                         <td>
                           <StatusBadge status={cmd.status} />
+                          {cmd.failureReason && (
+                            <div style={{ fontSize: 11, color: '#b91c1c' }}>
+                              {cmd.failureReason}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <code>{JSON.stringify(cmd.payload ?? {})}</code>
@@ -1402,14 +1174,14 @@ export function MonitoringPage({
         </div>
       )}
 
-      {/* TAB 4: SIM INTELLIGENCE, ALERTS, ACTIVITY & INCIDENT REPORT */}
+      {/* TAB 4: SIM TELEMETRY FROM PHONE, ALERTS, ACTIVITY & INCIDENT DOSSIER */}
       {tab === 'intelligence' && (
         <div>
           <div className="mg-panel">
             <h2 className="mg-panel-title">
-              Monitorização do Cartão SIM & Deteção de Alterações
+              Cartão SIM Reportado pelo Telemóvel
             </h2>
-            <div className="mg-table-wrap" style={{ marginBottom: 14 }}>
+            <div className="mg-table-wrap">
               <table className="mg-table">
                 <thead>
                   <tr>
@@ -1417,15 +1189,15 @@ export function MonitoringPage({
                     <th>Operadora</th>
                     <th>ICCID Mascarado</th>
                     <th>Estado SIM</th>
-                    <th>Alterações Detetadas</th>
-                    <th>Última Verificação</th>
+                    <th>Trocas Detetadas</th>
+                    <th>Última Telemetria do Telemóvel</th>
                   </tr>
                 </thead>
                 <tbody>
                   {!intel || intel.simProfiles.length === 0 ? (
                     <tr>
                       <td colSpan={6} style={{ color: '#475569' }}>
-                        Nenhuma linha base de cartão SIM registada ainda.
+                        A aguardar primeira leitura de cartão SIM enviada pelo agente no telemóvel monitorado.
                       </td>
                     </tr>
                   ) : (
@@ -1450,60 +1222,6 @@ export function MonitoringPage({
                 </tbody>
               </table>
             </div>
-
-            <form onSubmit={(e) => void handleReportSim(e)}>
-              <div className="mg-form-grid">
-                <div className="mg-field">
-                  <label className="mg-label">Operadora</label>
-                  <input
-                    className="mg-input"
-                    value={simCarrier}
-                    onChange={(e) => setSimCarrier(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="mg-field">
-                  <label className="mg-label">País (ISO)</label>
-                  <input
-                    className="mg-input"
-                    value={simCountry}
-                    onChange={(e) => setSimCountry(e.target.value)}
-                    maxLength={8}
-                  />
-                </div>
-                <div className="mg-field">
-                  <label className="mg-label">Estado do SIM</label>
-                  <select
-                    className="mg-select"
-                    value={simPresent ? 'PRESENT' : 'ABSENT'}
-                    onChange={(e) => setSimPresent(e.target.value === 'PRESENT')}
-                  >
-                    <option value="PRESENT">Cartão SIM presente</option>
-                    <option value="ABSENT">Sem cartão SIM</option>
-                  </select>
-                </div>
-                {simPresent && (
-                  <div className="mg-field">
-                    <label className="mg-label">ICCID (armazenado apenas como hash + máscara)</label>
-                    <input
-                      className="mg-input"
-                      value={simIccid}
-                      onChange={(e) => setSimIccid(e.target.value)}
-                      placeholder="Ex.: 8925801234567890123"
-                      minLength={8}
-                      required
-                    />
-                  </div>
-                )}
-              </div>
-              <button
-                type="submit"
-                className="mg-btn mg-btn-secondary"
-                disabled={!selectedDeviceId || busyAction === 'sim-check'}
-              >
-                Registar / Verificar Cartão SIM
-              </button>
-            </form>
           </div>
 
           <div className="mg-panel">
@@ -1526,7 +1244,7 @@ export function MonitoringPage({
                   {!intel || intel.alerts.length === 0 ? (
                     <tr>
                       <td colSpan={6} style={{ color: '#475569' }}>
-                        Sem alertas registados para este dispositivo.
+                        Sem alertas registados para este telemóvel.
                       </td>
                     </tr>
                   ) : (
@@ -1590,7 +1308,7 @@ export function MonitoringPage({
 
           <div className="mg-panel">
             <h2 className="mg-panel-title">
-              Histórico Unificado de Atividade ({intel?.activityTimeline.length ?? 0})
+              Histórico de Atividade do Telemóvel ({intel?.activityTimeline.length ?? 0})
             </h2>
             <div className="mg-table-wrap">
               <table className="mg-table">
@@ -1605,7 +1323,7 @@ export function MonitoringPage({
                   {!intel || intel.activityTimeline.length === 0 ? (
                     <tr>
                       <td colSpan={3} style={{ color: '#475569' }}>
-                        Sem eventos registados.
+                        Sem atividade registada.
                       </td>
                     </tr>
                   ) : (
@@ -1660,7 +1378,7 @@ export function MonitoringPage({
                   .map((i) => `${i.identifierType}: ${i.maskedValue}`)
                   .join(' | ') || '—'}{' '}
                 · <strong>Localizações:</strong> {dossier.locationHistory.length}{' '}
-                · <strong>Capturas autorizadas:</strong>{' '}
+                · <strong>Capturas do telemóvel:</strong>{' '}
                 {dossier.authorizedMediaSummary.length} ·{' '}
                 <strong>Comandos:</strong> {dossier.remoteCommands.length}
               </p>

@@ -474,4 +474,71 @@ describe('MonitoringService', () => {
       }),
     );
   });
+
+  it('requires an active authorized session before queueing remote CAPTURE_PHOTO_FRONT or RECORD_AUDIO commands', async () => {
+    await expect(
+      monitoringService.issueRemoteCommand(
+        owner,
+        'device-1',
+        { commandType: RemoteCommandType.CAPTURE_PHOTO_FRONT },
+        { ipAddress: '127.0.0.1', userAgent: 'jest' },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    const now = new Date();
+    monitoringRepository.findSessionById.mockResolvedValue({
+      id: 'sess-dual-1',
+      deviceId: 'device-1',
+      ownerUserId: 'owner-1',
+      sessionType: MonitoringSessionType.DUAL,
+      status: MonitoringSessionStatus.ACTIVE,
+      consentConfirmed: true,
+      consentStatement: 'Consent',
+      activeIndicator: 'CAMERA_AND_MIC_ACTIVE',
+      startedAt: now,
+      expiresAt: new Date(now.getTime() + 600_000),
+      endedAt: null,
+    } as unknown as MonitoringSessionEntity);
+
+    monitoringRepository.createRemoteCommand.mockResolvedValue({
+      id: 'cmd-audio-1',
+      deviceId: 'device-1',
+      issuedByUserId: 'owner-1',
+      commandType: RemoteCommandType.RECORD_AUDIO,
+      status: RemoteCommandStatus.PENDING,
+      payload: {
+        sessionId: 'sess-dual-1',
+        indicatorRequired: true,
+        recordDurationSeconds: 20,
+      },
+      acknowledgedAt: null,
+      executedAt: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    } as unknown as DeviceRemoteCommandEntity);
+
+    const audioCmd = await monitoringService.issueRemoteCommand(
+      owner,
+      'device-1',
+      {
+        commandType: RemoteCommandType.RECORD_AUDIO,
+        sessionId: 'sess-dual-1',
+        recordDurationSeconds: 20,
+      },
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    );
+
+    expect(audioCmd.commandType).toBe(RemoteCommandType.RECORD_AUDIO);
+    expect(monitoringRepository.createRemoteCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandType: RemoteCommandType.RECORD_AUDIO,
+        payload: expect.objectContaining({
+          sessionId: 'sess-dual-1',
+          indicatorRequired: true,
+          recordDurationSeconds: 20,
+        }),
+      }),
+    );
+  });
 });

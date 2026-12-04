@@ -98,17 +98,19 @@ export async function apiRequest<T>(
     method?: string;
     body?: unknown;
     auth?: boolean;
+    bearerToken?: string;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = true } = options;
+  const { method = 'GET', body, auth = true, bearerToken } = options;
 
   const execute = async (accessToken?: string): Promise<Response> => {
     const headers: Record<string, string> = {};
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (auth && accessToken) {
-      headers.Authorization = `Bearer ${accessToken}`;
+    const tokenToUse = bearerToken ?? (auth ? accessToken : undefined);
+    if (tokenToUse) {
+      headers.Authorization = `Bearer ${tokenToUse}`;
     }
 
     return fetch(`${getApiBaseUrl()}${path}`, {
@@ -118,10 +120,10 @@ export async function apiRequest<T>(
     });
   };
 
-  let tokens = auth ? getStoredTokens() : null;
+  let tokens = auth && !bearerToken ? getStoredTokens() : null;
   let response = await execute(tokens?.accessToken);
 
-  if (response.status === 401 && auth && tokens?.refreshToken) {
+  if (response.status === 401 && auth && !bearerToken && tokens?.refreshToken) {
     const refreshed = await attemptTokenRefresh();
     if (refreshed) {
       tokens = refreshed;
