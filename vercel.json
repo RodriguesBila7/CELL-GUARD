@@ -16,7 +16,8 @@
       "framework": "nestjs",
       "entrypoint": "src/main.ts",
       "installCommand": "pnpm install --prod=false",
-      "buildCommand": "pnpm --filter @mobiguard/api... build && node scripts/stage-vercel-deps.mjs"
+      "buildCommand": "pnpm --filter @mobiguard/api... build && node scripts/bundle-vercel.mjs",
+      "outputDirectory": "dist-vercel"
     }
   },
   "rewrites": [
