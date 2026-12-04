@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import {
   BillingCycle,
+  CameraLens,
   ConnectionType,
   DeviceBusinessStatus,
   DeviceConnectivityStatus,
@@ -15,9 +16,16 @@ import {
   DevicePlatform,
   EnrollmentStatus,
   EnrollmentType,
+  MediaCaptureType,
+  MonitoringSessionStatus,
+  MonitoringSessionType,
   PaymentProvider,
   PaymentStatus,
   RecoveryCaseStatus,
+  RemoteCommandStatus,
+  RemoteCommandType,
+  SecurityAlertStatus,
+  SecurityAlertType,
   SubscriptionPlanTier,
   SubscriptionStatus,
   TrackingProfile,
@@ -54,6 +62,19 @@ import {
   LocationsRepository,
   UpsertLocationStatusInput,
 } from '../src/modules/locations/locations.repository';
+import { DeviceMediaCaptureEntity } from '../src/modules/monitoring/entities/device-media-capture.entity';
+import { DeviceRemoteCommandEntity } from '../src/modules/monitoring/entities/device-remote-command.entity';
+import { DeviceSecurityAlertEntity } from '../src/modules/monitoring/entities/device-security-alert.entity';
+import { DeviceSimProfileEntity } from '../src/modules/monitoring/entities/device-sim-profile.entity';
+import { MonitoringSessionEntity } from '../src/modules/monitoring/entities/monitoring-session.entity';
+import {
+  CreateMediaCaptureInput,
+  CreateMonitoringSessionInput,
+  CreateRemoteCommandInput,
+  CreateSecurityAlertInput,
+  MonitoringRepository,
+  UpsertSimProfileInput,
+} from '../src/modules/monitoring/monitoring.repository';
 import { RecoveryCaseEntity } from '../src/modules/recovery/entities/recovery-case.entity';
 import { TheftReportEntity } from '../src/modules/recovery/entities/theft-report.entity';
 import { RecoveryRepository } from '../src/modules/recovery/recovery.repository';
@@ -81,6 +102,11 @@ describe('MobiGuard API Full Platform (e2e)', () => {
   const locationPermissionsStore = new Map<string, LocationPermissionEntity>();
   const theftReportsStore = new Map<string, TheftReportEntity>();
   const recoveryCasesStore = new Map<string, RecoveryCaseEntity>();
+  const monitoringSessionsStore: MonitoringSessionEntity[] = [];
+  const mediaCapturesStore: DeviceMediaCaptureEntity[] = [];
+  const remoteCommandsStore: DeviceRemoteCommandEntity[] = [];
+  const simProfilesStore: DeviceSimProfileEntity[] = [];
+  const securityAlertsStore: DeviceSecurityAlertEntity[] = [];
   const plansStore: PlanEntity[] = [
     {
       id: randomUUID(),
@@ -943,6 +969,227 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     },
   };
 
+  const inMemoryMonitoringRepo = {
+    expireStaleSessions: async (deviceId: string, now: Date) => {
+      for (const s of monitoringSessionsStore) {
+        if (
+          s.deviceId === deviceId &&
+          s.status === MonitoringSessionStatus.ACTIVE &&
+          s.expiresAt.getTime() <= now.getTime()
+        ) {
+          s.status = MonitoringSessionStatus.EXPIRED;
+          s.endedAt = now;
+        }
+      }
+    },
+    createSession: async (input: CreateMonitoringSessionInput) => {
+      const entity: MonitoringSessionEntity = {
+        id: randomUUID(),
+        deviceId: input.deviceId,
+        device: devicesStore.get(input.deviceId)!,
+        ownerUserId: input.ownerUserId,
+        owner: usersStore.get(input.ownerUserId)!,
+        sessionType: input.sessionType,
+        status: MonitoringSessionStatus.ACTIVE,
+        consentConfirmed: input.consentConfirmed,
+        consentStatement: input.consentStatement,
+        activeIndicator: input.activeIndicator,
+        startedAt: new Date(),
+        expiresAt: input.expiresAt,
+        endedAt: null,
+      };
+      monitoringSessionsStore.push(entity);
+      return entity;
+    },
+    findSessionById: async (deviceId: string, sessionId: string) =>
+      monitoringSessionsStore.find(
+        (s) => s.deviceId === deviceId && s.id === sessionId,
+      ) ?? null,
+    stopSession: async (deviceId: string, sessionId: string, endedAt: Date) => {
+      const s = monitoringSessionsStore.find(
+        (item) => item.deviceId === deviceId && item.id === sessionId,
+      );
+      if (!s) return null;
+      s.status = MonitoringSessionStatus.STOPPED;
+      s.endedAt = endedAt;
+      return s;
+    },
+    listSessionsByDeviceId: async (deviceId: string, limit = 20) =>
+      monitoringSessionsStore
+        .filter((s) => s.deviceId === deviceId)
+        .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+        .slice(0, limit),
+    createMediaCapture: async (input: CreateMediaCaptureInput) => {
+      const entity: DeviceMediaCaptureEntity = {
+        id: randomUUID(),
+        deviceId: input.deviceId,
+        device: devicesStore.get(input.deviceId)!,
+        sessionId: input.sessionId,
+        session: null,
+        capturedByUserId: input.capturedByUserId,
+        capturedByUser: null,
+        captureType: input.captureType,
+        lens: input.lens,
+        mimeType: input.mimeType,
+        fileSizeBytes: input.fileSizeBytes,
+        durationSeconds: input.durationSeconds,
+        checksumSha256: input.checksumSha256,
+        dataUrl: input.dataUrl,
+        indicatorDisplayed: input.indicatorDisplayed,
+        notes: input.notes,
+        capturedAt: input.capturedAt,
+        createdAt: new Date(),
+      };
+      mediaCapturesStore.push(entity);
+      return entity;
+    },
+    findMediaCaptureById: async (deviceId: string, captureId: string) =>
+      mediaCapturesStore.find(
+        (m) => m.deviceId === deviceId && m.id === captureId,
+      ) ?? null,
+    listMediaCapturesByDeviceId: async (deviceId: string, limit = 30) =>
+      mediaCapturesStore
+        .filter((m) => m.deviceId === deviceId)
+        .sort((a, b) => b.capturedAt.getTime() - a.capturedAt.getTime())
+        .slice(0, limit),
+    deleteMediaCaptureById: async (deviceId: string, captureId: string) => {
+      const idx = mediaCapturesStore.findIndex(
+        (m) => m.deviceId === deviceId && m.id === captureId,
+      );
+      if (idx === -1) return false;
+      mediaCapturesStore.splice(idx, 1);
+      return true;
+    },
+    createRemoteCommand: async (input: CreateRemoteCommandInput) => {
+      const now = new Date();
+      const entity: DeviceRemoteCommandEntity = {
+        id: randomUUID(),
+        deviceId: input.deviceId,
+        device: devicesStore.get(input.deviceId)!,
+        issuedByUserId: input.issuedByUserId,
+        issuedByUser: usersStore.get(input.issuedByUserId)!,
+        commandType: input.commandType,
+        status: RemoteCommandStatus.PENDING,
+        payload: input.payload,
+        acknowledgedAt: null,
+        executedAt: null,
+        failureReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      remoteCommandsStore.push(entity);
+      return entity;
+    },
+    findCommandById: async (deviceId: string, commandId: string) =>
+      remoteCommandsStore.find(
+        (c) => c.deviceId === deviceId && c.id === commandId,
+      ) ?? null,
+    listCommandsByDeviceId: async (deviceId: string, limit = 30) =>
+      remoteCommandsStore
+        .filter((c) => c.deviceId === deviceId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, limit),
+    listPendingCommandsForAgent: async (deviceId: string) =>
+      remoteCommandsStore.filter(
+        (c) =>
+          c.deviceId === deviceId &&
+          (c.status === RemoteCommandStatus.PENDING ||
+            c.status === RemoteCommandStatus.DELIVERED),
+      ),
+    updateRemoteCommand: async (
+      deviceId: string,
+      commandId: string,
+      updates: Partial<DeviceRemoteCommandEntity>,
+    ) => {
+      const cmd = remoteCommandsStore.find(
+        (c) => c.deviceId === deviceId && c.id === commandId,
+      );
+      if (!cmd) return null;
+      Object.assign(cmd, updates, { updatedAt: new Date() });
+      return cmd;
+    },
+    findSimProfileBySlot: async (deviceId: string, simSlotIndex: number) =>
+      simProfilesStore.find(
+        (s) => s.deviceId === deviceId && s.simSlotIndex === simSlotIndex,
+      ) ?? null,
+    listSimProfilesByDeviceId: async (deviceId: string) =>
+      simProfilesStore
+        .filter((s) => s.deviceId === deviceId)
+        .sort((a, b) => a.simSlotIndex - b.simSlotIndex),
+    upsertSimProfile: async (input: UpsertSimProfileInput) => {
+      const existing = simProfilesStore.find(
+        (s) =>
+          s.deviceId === input.deviceId &&
+          s.simSlotIndex === input.simSlotIndex,
+      );
+      if (existing) {
+        Object.assign(existing, input, { updatedAt: new Date() });
+        return existing;
+      }
+      const entity: DeviceSimProfileEntity = {
+        id: randomUUID(),
+        device: devicesStore.get(input.deviceId)!,
+        ...input,
+        updatedAt: new Date(),
+      };
+      simProfilesStore.push(entity);
+      return entity;
+    },
+    createSecurityAlert: async (input: CreateSecurityAlertInput) => {
+      const entity: DeviceSecurityAlertEntity = {
+        id: randomUUID(),
+        deviceId: input.deviceId,
+        device: devicesStore.get(input.deviceId)!,
+        ownerUserId: input.ownerUserId,
+        owner: usersStore.get(input.ownerUserId)!,
+        alertType: input.alertType,
+        severity: input.severity,
+        status: SecurityAlertStatus.OPEN,
+        title: input.title,
+        description: input.description,
+        metadata: input.metadata,
+        acknowledgedAt: null,
+        resolvedAt: null,
+        createdAt: new Date(),
+      };
+      securityAlertsStore.push(entity);
+      return entity;
+    },
+    findAlertById: async (deviceId: string, alertId: string) =>
+      securityAlertsStore.find(
+        (a) => a.deviceId === deviceId && a.id === alertId,
+      ) ?? null,
+    findRecentOpenAlertByType: async (
+      deviceId: string,
+      alertType: SecurityAlertType,
+      since: Date,
+    ) =>
+      securityAlertsStore.find(
+        (a) =>
+          a.deviceId === deviceId &&
+          a.alertType === alertType &&
+          a.status === SecurityAlertStatus.OPEN &&
+          a.createdAt.getTime() > since.getTime(),
+      ) ?? null,
+    listAlertsByDeviceId: async (deviceId: string, limit = 40) =>
+      securityAlertsStore
+        .filter((a) => a.deviceId === deviceId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, limit),
+    updateAlertStatus: async (
+      deviceId: string,
+      alertId: string,
+      updates: Partial<DeviceSecurityAlertEntity>,
+    ) => {
+      const alert = securityAlertsStore.find(
+        (a) => a.deviceId === deviceId && a.id === alertId,
+      );
+      if (!alert) return null;
+      Object.assign(alert, updates);
+      return alert;
+    },
+  };
+
   beforeAll(async () => {
     process.env.DB_LAZY_CONNECT = 'true';
     process.env.NODE_ENV = 'test';
@@ -970,6 +1217,8 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .useValue(inMemoryDeviceIdentityRepo)
       .overrideProvider(LocationsRepository)
       .useValue(inMemoryLocationsRepo)
+      .overrideProvider(MonitoringRepository)
+      .useValue(inMemoryMonitoringRepo)
       .overrideProvider(RecoveryRepository)
       .useValue(inMemoryRecoveryRepo)
       .overrideProvider(SubscriptionsRepository)
@@ -1421,79 +1670,82 @@ describe('MobiGuard API Full Platform (e2e)', () => {
     );
   });
 
-  it('ingests authenticated GPS coordinates, handles permission status, enforces ownership, and pushes real-time WebSocket updates', async () => {
-    const setupAccountAndDevice = async (
-      fullName: string,
-      phoneNumber: string,
-    ) => {
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/register')
-        .send({ fullName, phoneNumber, password: 'MobiGuard2026!' })
-        .expect(201);
+  const setupVerifiedDeviceAccount = async (
+    fullName: string,
+    phoneNumber: string,
+    imei?: string,
+  ) => {
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({ fullName, phoneNumber, password: 'MobiGuard2026!' })
+      .expect(201);
 
-      const otp = [...dispatchedOtps]
-        .reverse()
-        .find(
-          (o) =>
-            o.phoneNumber === phoneNumber &&
-            o.purpose === OtpPurpose.PHONE_VERIFICATION,
-        );
+    const otp = [...dispatchedOtps]
+      .reverse()
+      .find(
+        (o) =>
+          o.phoneNumber === phoneNumber &&
+          o.purpose === OtpPurpose.PHONE_VERIFICATION,
+      );
 
-      const verifyUser = await request(app.getHttpServer())
-        .post('/api/v1/auth/verify-phone')
-        .send({ phoneNumber, code: otp!.code })
-        .expect(200);
+    const verifyUser = await request(app.getHttpServer())
+      .post('/api/v1/auth/verify-phone')
+      .send({ phoneNumber, code: otp!.code })
+      .expect(200);
 
-      const ownerToken = verifyUser.body.tokens.accessToken as string;
-      const keyPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-      const publicKeyPem = keyPair.publicKey.export({
-        type: 'spki',
-        format: 'pem',
-      }) as string;
+    const ownerToken = verifyUser.body.tokens.accessToken as string;
+    const keyPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const publicKeyPem = keyPair.publicKey.export({
+      type: 'spki',
+      format: 'pem',
+    }) as string;
 
-      const deviceRes = await request(app.getHttpServer())
-        .post('/api/v1/devices')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .send({
-          brand: 'Motorola',
-          model: 'Moto G35',
-          platform: DevicePlatform.ANDROID,
-          trackingConsent: true,
-          publicKeyPem,
-          keyAlgorithm: DeviceKeyAlgorithm.ECDSA_P256,
-        })
-        .expect(201);
+    const deviceRes = await request(app.getHttpServer())
+      .post('/api/v1/devices')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        brand: 'Motorola',
+        model: 'Moto G35',
+        platform: DevicePlatform.ANDROID,
+        trackingConsent: true,
+        ...(imei ? { imei } : {}),
+        publicKeyPem,
+        keyAlgorithm: DeviceKeyAlgorithm.ECDSA_P256,
+      })
+      .expect(201);
 
-      const deviceId = deviceRes.body.id as string;
-      const deviceCode = deviceRes.body.deviceCode as string;
+    const deviceId = deviceRes.body.id as string;
+    const deviceCode = deviceRes.body.deviceCode as string;
 
-      const challenge = await request(app.getHttpServer())
-        .post(`/api/v1/device-identity/${deviceId}/challenges`)
-        .expect(201);
+    const challenge = await request(app.getHttpServer())
+      .post(`/api/v1/device-identity/${deviceId}/challenges`)
+      .expect(201);
 
-      const nonce = challenge.body.nonce as string;
-      const timestamp = new Date().toISOString();
-      const canonical = `mobiguard:v1:${deviceCode}:1:${nonce}:${timestamp}`;
-      const signature = sign(
-        'sha256',
-        Buffer.from(canonical, 'utf8'),
-        keyPair.privateKey,
-      ).toString('base64');
+    const nonce = challenge.body.nonce as string;
+    const timestamp = new Date().toISOString();
+    const canonical = `mobiguard:v1:${deviceCode}:1:${nonce}:${timestamp}`;
+    const signature = sign(
+      'sha256',
+      Buffer.from(canonical, 'utf8'),
+      keyPair.privateKey,
+    ).toString('base64');
 
-      const verifyDevice = await request(app.getHttpServer())
-        .post(`/api/v1/devices/${deviceId}/verify`)
-        .send({ keyVersion: 1, nonce, timestamp, signature })
-        .expect(200);
+    const verifyDevice = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${deviceId}/verify`)
+      .send({ keyVersion: 1, nonce, timestamp, signature })
+      .expect(200);
 
-      return {
-        ownerToken,
-        deviceId,
-        deviceAccessToken: verifyDevice.body.deviceAccessToken as string,
-      };
+    return {
+      ownerToken,
+      deviceId,
+      deviceCode,
+      deviceAccessToken: verifyDevice.body.deviceAccessToken as string,
     };
+  };
 
-    const ownerA = await setupAccountAndDevice('Map Owner', '+258843333331');
-    const ownerB = await setupAccountAndDevice('Other Owner', '+258843333332');
+  it('ingests authenticated GPS coordinates, handles permission status, enforces ownership, and pushes real-time WebSocket updates', async () => {
+    const ownerA = await setupVerifiedDeviceAccount('Map Owner', '+258843333331');
+    const ownerB = await setupVerifiedDeviceAccount('Other Owner', '+258843333332');
 
     // Connect authenticated WebSocket client for Owner A
     const wsClient = createSocketClient(`${serverUrl}/ws`, {
@@ -1871,5 +2123,177 @@ describe('MobiGuard API Full Platform (e2e)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(historyPayRes.body.total).toBe(1);
+  });
+
+  it('handles Advanced Monitoring sessions, authorized camera/audio captures, remote security commands, SIM change detection, and incident reports', async () => {
+    const owner = await setupVerifiedDeviceAccount(
+      'Monitoring Owner',
+      '+258845555551',
+      '356938035643809',
+    );
+    const intruder = await setupVerifiedDeviceAccount(
+      'Monitoring Intruder',
+      '+258845555552',
+      '352099001761481',
+    );
+
+    // 1. Cross-owner access blocked
+    await request(app.getHttpServer())
+      .get(`/api/v1/devices/${owner.deviceId}/monitoring/intelligence`)
+      .set('Authorization', `Bearer ${intruder.ownerToken}`)
+      .expect(403);
+
+    // 2. Agent capture denied before owner authorizes an active session
+    const sampleImageBase64 = Buffer.alloc(140_000, 65).toString('base64');
+    await request(app.getHttpServer())
+      .post('/api/v1/monitoring/agent/captures')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({
+        lens: CameraLens.FRONT,
+        mimeType: 'image/jpeg',
+        dataUrl: `data:image/jpeg;base64,${sampleImageBase64}`,
+        indicatorDisplayed: true,
+      })
+      .expect(403);
+
+    // 3. Owner starts explicit DUAL monitoring session
+    const sessRes = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/sessions`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        sessionType: MonitoringSessionType.DUAL,
+        consentConfirmed: true,
+        durationMinutes: 15,
+      })
+      .expect(201);
+    expect(sessRes.body.status).toBe(MonitoringSessionStatus.ACTIVE);
+    expect(sessRes.body.activeIndicator).toBe('CAMERA_AND_MIC_ACTIVE');
+    const sessionId = sessRes.body.id as string;
+
+    // 4. Enrolled agent uploads large (>100KB) front capture and audio clip under active session
+    const frontRes = await request(app.getHttpServer())
+      .post('/api/v1/monitoring/agent/captures')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({
+        sessionId,
+        lens: CameraLens.FRONT,
+        mimeType: 'image/jpeg',
+        dataUrl: `data:image/jpeg;base64,${sampleImageBase64}`,
+        indicatorDisplayed: true,
+        notes: 'Captura frontal autorizada',
+      })
+      .expect(201);
+    expect(frontRes.body.captureType).toBe(MediaCaptureType.PHOTO_FRONT);
+    expect(frontRes.body.fileSizeBytes).toBe(140_000);
+
+    const sampleAudioBase64 = Buffer.alloc(18_000, 66).toString('base64');
+    const audioRes = await request(app.getHttpServer())
+      .post('/api/v1/monitoring/agent/audio')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({
+        sessionId,
+        mimeType: 'audio/webm',
+        durationSeconds: 8,
+        dataUrl: `data:audio/webm;base64,${sampleAudioBase64}`,
+        indicatorDisplayed: true,
+      })
+      .expect(201);
+    expect(audioRes.body.captureType).toBe(MediaCaptureType.AUDIO_CLIP);
+    expect(audioRes.body.durationSeconds).toBe(8);
+
+    // 5. Remote security commands (screen message + wipe confirmation gating)
+    const msgCmdRes = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.LOCK_SCREEN_MESSAGE,
+        lockMessage: 'Telemóvel perdido. Contactar +258845555551.',
+        contactPhone: '+258845555551',
+      })
+      .expect(201);
+    expect(msgCmdRes.body.status).toBe(RemoteCommandStatus.PENDING);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.REMOTE_WIPE,
+        confirmationCode: 'INVALID',
+      })
+      .expect(400);
+
+    const wipeConfirmed = await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/commands`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .send({
+        commandType: RemoteCommandType.REMOTE_WIPE,
+        confirmationCode: owner.deviceCode,
+      })
+      .expect(201);
+    expect(wipeConfirmed.body.commandType).toBe(RemoteCommandType.REMOTE_WIPE);
+
+    const agentPoll = await request(app.getHttpServer())
+      .get('/api/v1/monitoring/agent/commands')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .expect(200);
+    expect(agentPoll.body.pendingCommands.length).toBeGreaterThanOrEqual(2);
+    expect(agentPoll.body.authorizedSessions.length).toBe(1);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/monitoring/agent/commands/${msgCmdRes.body.id}/ack`)
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({ status: RemoteCommandStatus.EXECUTED })
+      .expect(200);
+
+    // 6. SIM baseline and swap alert detection
+    await request(app.getHttpServer())
+      .post('/api/v1/monitoring/agent/sim-telemetry')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({
+        simSlotIndex: 0,
+        carrierName: 'Vodacom MZ',
+        countryIso: 'MZ',
+        iccid: '8925801111222233334',
+        simPresent: true,
+      })
+      .expect(200);
+
+    const swapRes = await request(app.getHttpServer())
+      .post('/api/v1/monitoring/agent/sim-telemetry')
+      .set('Authorization', `Bearer ${owner.deviceAccessToken}`)
+      .send({
+        simSlotIndex: 0,
+        carrierName: 'Tmcel',
+        countryIso: 'MZ',
+        iccid: '8925809999888877776',
+        simPresent: true,
+      })
+      .expect(200);
+    expect(swapRes.body.simChanged).toBe(true);
+    expect(swapRes.body.alert.alertType).toBe(SecurityAlertType.SIM_CHANGED);
+
+    // 7. Full Intelligence dashboard + Incident Report dossier
+    const intelRes = await request(app.getHttpServer())
+      .get(`/api/v1/devices/${owner.deviceId}/monitoring/intelligence`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .expect(200);
+    expect(intelRes.body.visualCaptures.length).toBe(1);
+    expect(intelRes.body.audioCaptures.length).toBe(1);
+    expect(intelRes.body.simProfiles[0].changeDetectedCount).toBe(1);
+    expect(intelRes.body.alerts.length).toBeGreaterThanOrEqual(2);
+
+    const dossierRes = await request(app.getHttpServer())
+      .get(`/api/v1/devices/${owner.deviceId}/monitoring/incident-report`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .expect(200);
+    expect(dossierRes.body.authorizedMediaSummary.length).toBe(2);
+    expect(dossierRes.body.remoteCommands.length).toBe(2);
+    expect(dossierRes.body.complianceNotice).toContain('IMEI');
+
+    // Stop active session cleanly
+    await request(app.getHttpServer())
+      .post(`/api/v1/devices/${owner.deviceId}/monitoring/sessions/${sessionId}/stop`)
+      .set('Authorization', `Bearer ${owner.ownerToken}`)
+      .expect(200);
   });
 });

@@ -4,6 +4,7 @@ import { AppLayout, NavSection } from './layouts/AppLayout';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DevicesPage } from './pages/DevicesPage';
+import { MonitoringPage } from './pages/MonitoringPage';
 import { RecoveryPage } from './pages/RecoveryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SubscriptionsPage } from './pages/SubscriptionsPage';
@@ -68,7 +69,19 @@ function ConsoleShell() {
           onLiveStreamActiveChange={setStreamRealtimeActive}
         />
       )}
-      {section === 'recovery' && <RecoveryPage />}
+      {section === 'monitoring' && (
+        <MonitoringPage
+          selectedDeviceId={selectedDeviceId}
+          onSelectDevice={setSelectedDeviceId}
+          onNavigate={setSection}
+        />
+      )}
+      {section === 'recovery' && (
+        <RecoveryPage
+          onSelectDevice={setSelectedDeviceId}
+          onNavigate={setSection}
+        />
+      )}
       {section === 'subscriptions' && <SubscriptionsPage />}
       {section === 'users' && <UsersPage />}
       {section === 'settings' && <SettingsPage />}

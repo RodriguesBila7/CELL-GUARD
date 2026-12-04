@@ -11,6 +11,7 @@ import { DeviceIdentityModule } from './modules/device-identity/device-identity.
 import { DevicesModule } from './modules/devices/devices.module';
 import { HealthModule } from './modules/health/health.module';
 import { LocationsModule } from './modules/locations/locations.module';
+import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { RecoveryModule } from './modules/recovery/recovery.module';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
 import { UsersModule } from './modules/users/users.module';
@@ -32,6 +33,7 @@ import { UsersModule } from './modules/users/users.module';
     DevicesModule,
     DeviceIdentityModule,
     LocationsModule,
+    MonitoringModule,
     RecoveryModule,
     SubscriptionsModule,
   ],

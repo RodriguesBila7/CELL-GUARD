@@ -1,5 +1,6 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { HttpLoggingInterceptor } from './common/logging/http-logging.interceptor';
@@ -21,6 +22,10 @@ export function configureApp(app: INestApplication): {
 
   const logger = new StructuredLoggerService(logLevel);
   app.useLogger(logger);
+
+  const expressApp = app as unknown as Partial<NestExpressApplication>;
+  expressApp.useBodyParser?.('json', { limit: '2mb' });
+  expressApp.useBodyParser?.('urlencoded', { extended: true, limit: '2mb' });
 
   app.setGlobalPrefix(apiPrefix);
   app.enableCors({

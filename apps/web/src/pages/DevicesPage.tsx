@@ -943,6 +943,16 @@ export function DevicesPage({
                         <button
                           type="button"
                           className="mg-btn mg-btn-secondary"
+                          onClick={() => {
+                            onSelectDevice(device.id);
+                            onNavigate('monitoring');
+                          }}
+                        >
+                          Monitorizar
+                        </button>
+                        <button
+                          type="button"
+                          className="mg-btn mg-btn-secondary"
                           onClick={() => void handleViewEvents(device)}
                         >
                           Eventos

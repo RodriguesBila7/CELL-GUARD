@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { RecoveryCaseStatus } from '@mobiguard/shared-types';
 import { StatusBadge } from '../components/StatusBadge';
+import type { NavSection } from '../layouts/AppLayout';
 import {
   DeviceRecord,
   mobiguardApi,
@@ -12,7 +13,13 @@ import {
   PLATFORM_LOCATOR_SERVICES,
 } from '../utils/location-services';
 
-export function RecoveryPage() {
+export function RecoveryPage({
+  onSelectDevice,
+  onNavigate,
+}: {
+  onSelectDevice?: (deviceId: string) => void;
+  onNavigate?: (next: NavSection) => void;
+} = {}) {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [cases, setCases] = useState<RecoveryCaseRecord[]>([]);
   const [report, setReport] = useState<RecoveryChronologicalReport | null>(
@@ -114,6 +121,18 @@ export function RecoveryPage() {
             Participação de roubo, acompanhamento autorizado e relatório cronológico
           </p>
         </div>
+        {onNavigate && (
+          <button
+            type="button"
+            className="mg-btn mg-btn-secondary"
+            onClick={() => {
+              if (selectedDeviceId) onSelectDevice?.(selectedDeviceId);
+              onNavigate('monitoring');
+            }}
+          >
+            Consola Avançada (Câmara, Áudio, SIM & Bloqueio)
+          </button>
+        )}
       </div>
 
       {error && <div className="mg-alert mg-alert-error">{error}</div>}
@@ -231,6 +250,18 @@ export function RecoveryPage() {
                           >
                             Relatório
                           </button>
+                          {onNavigate && (
+                            <button
+                              type="button"
+                              className="mg-btn mg-btn-secondary"
+                              onClick={() => {
+                                onSelectDevice?.(item.deviceId);
+                                onNavigate('monitoring');
+                              }}
+                            >
+                              Monitorizar
+                            </button>
+                          )}
                           {isOpen && (
                             <>
                               <button

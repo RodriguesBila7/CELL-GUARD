@@ -113,5 +113,66 @@ export enum PaymentStatus {
   CANCELLED = 'CANCELLED',
 }
 
+export enum MonitoringSessionType {
+  VISUAL = 'VISUAL',
+  AUDIO = 'AUDIO',
+  DUAL = 'DUAL',
+}
+
+export enum MonitoringSessionStatus {
+  ACTIVE = 'ACTIVE',
+  STOPPED = 'STOPPED',
+  EXPIRED = 'EXPIRED',
+}
+
+export enum MediaCaptureType {
+  PHOTO_FRONT = 'PHOTO_FRONT',
+  PHOTO_REAR = 'PHOTO_REAR',
+  AUDIO_CLIP = 'AUDIO_CLIP',
+}
+
+export enum CameraLens {
+  FRONT = 'FRONT',
+  REAR = 'REAR',
+}
+
+export enum RemoteCommandType {
+  REMOTE_LOCK = 'REMOTE_LOCK',
+  AUDIBLE_ALARM = 'AUDIBLE_ALARM',
+  LOCK_SCREEN_MESSAGE = 'LOCK_SCREEN_MESSAGE',
+  DATA_PROTECTION = 'DATA_PROTECTION',
+  REMOTE_WIPE = 'REMOTE_WIPE',
+}
+
+export enum RemoteCommandStatus {
+  PENDING = 'PENDING',
+  DELIVERED = 'DELIVERED',
+  EXECUTED = 'EXECUTED',
+  REJECTED = 'REJECTED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum SecurityAlertType {
+  SIM_CHANGED = 'SIM_CHANGED',
+  CONNECTION_LOST = 'CONNECTION_LOST',
+  STATUS_CHANGE = 'STATUS_CHANGE',
+  PERMISSION_REVOKED = 'PERMISSION_REVOKED',
+  REMOTE_COMMAND_ISSUED = 'REMOTE_COMMAND_ISSUED',
+  MEDIA_SESSION_AUTHORIZED = 'MEDIA_SESSION_AUTHORIZED',
+}
+
+export enum SecurityAlertSeverity {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  CRITICAL = 'CRITICAL',
+}
+
+export enum SecurityAlertStatus {
+  OPEN = 'OPEN',
+  ACKNOWLEDGED = 'ACKNOWLEDGED',
+  RESOLVED = 'RESOLVED',
+}
+
 export * from './device-catalog';
 export * from './hardware-identifiers';

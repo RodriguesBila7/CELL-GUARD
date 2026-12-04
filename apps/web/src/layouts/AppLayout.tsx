@@ -1,5 +1,6 @@
 import { ReactNode } from 'react';
 import {
+  Activity,
   CreditCard,
   LayoutDashboard,
   LogOut,
@@ -17,6 +18,7 @@ export type NavSection =
   | 'dashboard'
   | 'devices'
   | 'tracking'
+  | 'monitoring'
   | 'recovery'
   | 'subscriptions'
   | 'users'
@@ -61,6 +63,12 @@ export function AppLayout({
       id: 'tracking',
       label: 'Localização',
       icon: <MapPin size={16} />,
+      visible: true,
+    },
+    {
+      id: 'monitoring',
+      label: 'Monitorização',
+      icon: <Activity size={16} />,
       visible: true,
     },
     {

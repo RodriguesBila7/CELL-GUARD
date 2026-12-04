@@ -1,6 +1,7 @@
 import type { HealthCheckResponse } from '@mobiguard/api-contracts';
 import type {
   BillingCycle,
+  CameraLens,
   ConnectionType,
   DeviceBusinessStatus,
   DeviceConnectivityStatus,
@@ -10,9 +11,17 @@ import type {
   DevicePlatform,
   EnrollmentStatus,
   EnrollmentType,
+  MediaCaptureType,
+  MonitoringSessionStatus,
+  MonitoringSessionType,
   PaymentProvider,
   PaymentStatus,
   RecoveryCaseStatus,
+  RemoteCommandStatus,
+  RemoteCommandType,
+  SecurityAlertSeverity,
+  SecurityAlertStatus,
+  SecurityAlertType,
   SubscriptionPlanTier,
   SubscriptionStatus,
   TrackingProfile,
@@ -242,6 +251,144 @@ export interface AuditLogRecord {
   ipAddress: string | null;
   metadata: Record<string, unknown> | null;
   createdAt: string;
+}
+
+export interface MonitoringSessionRecord {
+  id: string;
+  deviceId: string;
+  sessionType: MonitoringSessionType;
+  status: MonitoringSessionStatus;
+  consentConfirmed: boolean;
+  consentStatement: string;
+  activeIndicator: string;
+  startedAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+}
+
+export interface MediaCaptureRecord {
+  id: string;
+  deviceId: string;
+  sessionId: string | null;
+  captureType: MediaCaptureType;
+  lens: CameraLens | null;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number | null;
+  checksumSha256: string;
+  dataUrl: string;
+  indicatorDisplayed: boolean;
+  notes: string | null;
+  capturedAt: string;
+  createdAt: string;
+}
+
+export interface RemoteCommandRecord {
+  id: string;
+  deviceId: string;
+  commandType: RemoteCommandType;
+  status: RemoteCommandStatus;
+  payload: Record<string, unknown> | null;
+  acknowledgedAt: string | null;
+  executedAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+export interface SimProfileRecord {
+  id: string;
+  deviceId: string;
+  simSlotIndex: number;
+  carrierName: string;
+  countryIso: string | null;
+  iccidMasked: string;
+  simState: string;
+  changeDetectedCount: number;
+  lastChangedAt: string | null;
+  lastReportedAt: string;
+}
+
+export interface SecurityAlertRecord {
+  id: string;
+  deviceId: string;
+  alertType: SecurityAlertType;
+  severity: SecurityAlertSeverity;
+  status: SecurityAlertStatus;
+  title: string;
+  description: string;
+  metadata: Record<string, unknown> | null;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+export interface DeviceIntelligenceResponse {
+  device: DeviceRecord;
+  connectionHealth: {
+    connectivityStatus: DeviceConnectivityStatus;
+    lastSeenAt: string | null;
+    lastSeenAgeSeconds: number | null;
+    isConnectionLost: boolean;
+    staleThresholdSeconds: number;
+  };
+  locationIntelligence: {
+    latestLocation: LocationPoint | null;
+    permissionStatus: {
+      consentGranted: boolean;
+      foregroundPermissionGranted: boolean;
+      backgroundPermissionGranted: boolean;
+      gpsEnabled: boolean;
+      trackingProfile: TrackingProfile;
+      lastStatusAt: string;
+    } | null;
+  };
+  sessions: MonitoringSessionRecord[];
+  visualCaptures: MediaCaptureRecord[];
+  audioCaptures: MediaCaptureRecord[];
+  remoteCommands: RemoteCommandRecord[];
+  simProfiles: SimProfileRecord[];
+  alerts: SecurityAlertRecord[];
+  activityTimeline: Array<{
+    id: string;
+    eventType: string;
+    payload: Record<string, unknown> | null;
+    createdAt: string;
+  }>;
+  technicalNotice: {
+    imeiLimitation: string;
+    requiresExplicitConsent: boolean;
+    requiresVisibleIndicators: boolean;
+  };
+  evaluationResult?: {
+    isConnectionLost: boolean;
+    connectionAlertCreated: boolean;
+    evaluatedAt: string;
+  };
+}
+
+export interface IncidentReportDossier {
+  generatedAt: string;
+  device: DeviceRecord;
+  connectionHealth: DeviceIntelligenceResponse['connectionHealth'];
+  simProfiles: SimProfileRecord[];
+  latestLocation: LocationPoint | null;
+  locationHistory: LocationPoint[];
+  alerts: SecurityAlertRecord[];
+  remoteCommands: RemoteCommandRecord[];
+  authorizedMediaSummary: Array<{
+    id: string;
+    captureType: MediaCaptureType;
+    lens: CameraLens | null;
+    mimeType: string;
+    fileSizeBytes: number;
+    durationSeconds: number | null;
+    checksumSha256: string;
+    indicatorDisplayed: boolean;
+    capturedAt: string;
+    notes: string | null;
+  }>;
+  activityTimeline: DeviceIntelligenceResponse['activityTimeline'];
+  complianceNotice: string;
 }
 
 export const mobiguardApi = {
@@ -511,5 +658,133 @@ export const mobiguardApi = {
   listAuditLogs: (page = 1, limit = 25) =>
     apiRequest<{ items: AuditLogRecord[]; total: number }>(
       `/audit?page=${page}&limit=${limit}`,
+    ),
+
+  getDeviceMonitoringIntelligence: (deviceId: string) =>
+    apiRequest<DeviceIntelligenceResponse>(
+      `/devices/${deviceId}/monitoring/intelligence`,
+    ),
+
+  evaluateDeviceIntelligence: (deviceId: string) =>
+    apiRequest<DeviceIntelligenceResponse>(
+      `/devices/${deviceId}/monitoring/intelligence/evaluate`,
+      { method: 'POST' },
+    ),
+
+  startMonitoringSession: (
+    deviceId: string,
+    payload: {
+      sessionType: MonitoringSessionType;
+      consentConfirmed: boolean;
+      durationMinutes?: number;
+      consentStatement?: string;
+    },
+  ) =>
+    apiRequest<MonitoringSessionRecord>(
+      `/devices/${deviceId}/monitoring/sessions`,
+      { method: 'POST', body: payload },
+    ),
+
+  stopMonitoringSession: (deviceId: string, sessionId: string) =>
+    apiRequest<MonitoringSessionRecord>(
+      `/devices/${deviceId}/monitoring/sessions/${sessionId}/stop`,
+      { method: 'POST' },
+    ),
+
+  createVisualCapture: (
+    deviceId: string,
+    payload: {
+      sessionId?: string;
+      lens: CameraLens;
+      mimeType: string;
+      dataUrl: string;
+      consentConfirmed?: boolean;
+      indicatorDisplayed?: boolean;
+      capturedAt?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<MediaCaptureRecord>(
+      `/devices/${deviceId}/monitoring/captures`,
+      { method: 'POST', body: payload },
+    ),
+
+  createAudioCapture: (
+    deviceId: string,
+    payload: {
+      sessionId?: string;
+      mimeType: string;
+      durationSeconds: number;
+      dataUrl: string;
+      consentConfirmed?: boolean;
+      indicatorDisplayed?: boolean;
+      capturedAt?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<MediaCaptureRecord>(`/devices/${deviceId}/monitoring/audio`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  deleteMediaCapture: (deviceId: string, captureId: string) =>
+    apiRequest<{ deleted: true; captureId: string }>(
+      `/devices/${deviceId}/monitoring/captures/${captureId}`,
+      { method: 'DELETE' },
+    ),
+
+  issueRemoteCommand: (
+    deviceId: string,
+    payload: {
+      commandType: RemoteCommandType;
+      lockMessage?: string;
+      contactPhone?: string;
+      alarmDurationSeconds?: number;
+      confirmationCode?: string;
+    },
+  ) =>
+    apiRequest<RemoteCommandRecord>(
+      `/devices/${deviceId}/monitoring/commands`,
+      { method: 'POST', body: payload },
+    ),
+
+  cancelRemoteCommand: (deviceId: string, commandId: string) =>
+    apiRequest<RemoteCommandRecord>(
+      `/devices/${deviceId}/monitoring/commands/${commandId}/cancel`,
+      { method: 'POST' },
+    ),
+
+  reportSimTelemetry: (
+    deviceId: string,
+    payload: {
+      simSlotIndex?: number;
+      carrierName: string;
+      countryIso?: string;
+      iccid?: string;
+      simPresent: boolean;
+    },
+  ) =>
+    apiRequest<{
+      profile: SimProfileRecord;
+      simChanged: boolean;
+      alert: SecurityAlertRecord | null;
+    }>(`/devices/${deviceId}/monitoring/sim-telemetry`, {
+      method: 'POST',
+      body: payload,
+    }),
+
+  updateSecurityAlert: (
+    deviceId: string,
+    alertId: string,
+    status: SecurityAlertStatus.ACKNOWLEDGED | SecurityAlertStatus.RESOLVED,
+  ) =>
+    apiRequest<SecurityAlertRecord>(
+      `/devices/${deviceId}/monitoring/alerts/${alertId}`,
+      { method: 'PATCH', body: { status } },
+    ),
+
+  getMonitoringIncidentReport: (deviceId: string) =>
+    apiRequest<IncidentReportDossier>(
+      `/devices/${deviceId}/monitoring/incident-report`,
     ),
 };

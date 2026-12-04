@@ -35,6 +35,7 @@ Módulos iniciais do backend (`apps/api/src/modules/`):
 6. `recovery` — Participações de roubo e processos de recuperação.
 7. `subscriptions` — Planos comerciais, limites e estado de subscrição.
 8. `audit` — Registo imutável de auditoria administrativa e de segurança.
+9. `monitoring` — Monitorização avançada e análise de segurança (`/api/v1/devices/:id/monitoring/*` e `/api/v1/monitoring/agent/*`): sessões autorizadas de câmara frontal/traseira e gravação áudio com indicador visível obrigatório, comandos remotos auditados (`REMOTE_LOCK`, `AUDIBLE_ALARM`, `LOCK_SCREEN_MESSAGE`, `DATA_PROTECTION`, `REMOTE_WIPE` com confirmação pelo código do dispositivo), deteção automática de alteração no cartão SIM (baseline SHA-256 + ICCID mascarado), alertas de perda de conexão e dossiê de incidente exportável. Nota técnica: o IMEI isoladamente não ativa câmara, áudio nem comandos remotos — todas as acções dependem de agente instalado, permissões do sistema e autorização do proprietário.
 
 *(Módulos complementares previstos para fases seguintes: `notifications`, `payments`, `organizations`, `integrations`.)*
 

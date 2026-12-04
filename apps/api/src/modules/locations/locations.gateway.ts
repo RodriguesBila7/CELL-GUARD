@@ -147,6 +147,15 @@ export class LocationsGateway implements OnGatewayConnection {
     this.emitToAuthorizedRooms(ownerUserId, deviceId, event, payload);
   }
 
+  emitSecurityEvent(
+    ownerUserId: string,
+    deviceId: string,
+    event: string,
+    payload: unknown,
+  ): void {
+    this.emitToAuthorizedRooms(ownerUserId, deviceId, event, payload);
+  }
+
   emitSubscriptionUpdated(ownerUserId: string, payload: unknown): void {
     if (!this.server) {
       return;
